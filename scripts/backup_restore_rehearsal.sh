@@ -138,11 +138,6 @@ docker run -d --name "$REHEARSAL_CONTAINER" --network "$COMPOSE_NETWORK" \
 server_ready() {
   docker exec -e PGPASSWORD=flowops "$REHEARSAL_CONTAINER" \
     psql -h 127.0.0.1 -U flowops -d flowops -v ON_ERROR_STOP=1 -tAc "SELECT 1" >/dev/null 2>&1
-# Probe with a real query, not pg_isready: the official image runs a
-# transient server during first-boot init, so pg_isready can succeed before
-# the final server (and the flowops role/db) exists.
-server_ready() {
-  docker exec "$REHEARSAL_CONTAINER" psql -U flowops -d flowops -tAc "SELECT 1" >/dev/null 2>&1
 }
 for _ in $(seq 1 120); do
   if server_ready; then
@@ -152,7 +147,6 @@ for _ in $(seq 1 120); do
 done
 server_ready || { echo "Rehearsal postgres never became ready." >&2; exit 1; }
 docker exec -i -e PGPASSWORD=flowops "$REHEARSAL_CONTAINER" psql -h 127.0.0.1 -U flowops -d flowops \
-docker exec -i "$REHEARSAL_CONTAINER" psql -U flowops -d flowops \
   -v ON_ERROR_STOP=1 -q < "${WORK_DIR}/dump.sql" > /dev/null
 stage "restore" "$START"
 
