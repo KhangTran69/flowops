@@ -76,3 +76,13 @@ reviewed connector instead.
 Provider contracts:
 https://developer.atlassian.com/cloud/jira/platform/rest/v3/api-group-issue-search/
 https://www.servicenow.com/docs/r/xanadu/platform-administration/table-administration-and-data-management/r_GlobalDefaultFields.html
+
+Configuration edits and deletion take the same connector row lock as polling
+in PostgreSQL. A config change clears the checkpoint and failure backoff;
+renaming or reordering JSON keys preserves the existing cursor. Re-enabling
+an unchanged disabled connector preserves the cursor but resets backoff so
+an operator can resume promptly. Disable/delete may wait for an in-flight
+page transaction; after disable commits, no new poll claims that connector.
+Previously committed events and their trigger effects are not retracted.
+Update and delete audit entries identify the actor without storing cursor
+contents or config values. Review existing rule effects before restarting.
