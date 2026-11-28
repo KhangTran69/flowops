@@ -2,9 +2,11 @@
 from datetime import date, timedelta
 
 from src import db
+from src.demo_safety import require_demo_environment
 
 
 def seed() -> None:
+    require_demo_environment()
     db._ensure_tables()
     session = db.SessionLocal()
     try:

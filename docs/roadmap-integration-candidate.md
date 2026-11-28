@@ -62,3 +62,9 @@ Offline regressions cover expired and nearly expired ownership and stale
 preflight completion. The 84% coverage floor from merged #93 is retained.
 The current integration branch remains divergent from main; this change is
 an additive reconciliation, not a complete merge or a validated release.
+
+Draft #95 (dfcf744758d857b8296a5e19bd7b9b4981b001ba) adds an explicit disposable reset confirmation,
+atomic reset/reseed and development/simulated-adapter guards for both seed
+utilities. The previous #88 head was merged into its stacked base while the
+new dispatch correction was being prepared; draft #96 carries that correction
+for review. Neither new head has been independently validated yet.
