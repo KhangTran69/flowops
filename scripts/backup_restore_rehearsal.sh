@@ -47,6 +47,11 @@ PY
 
 cleanup() {
   local code=$?
+  if [[ $code -ne 0 ]]; then
+    docker inspect --format 'Rehearsal container state: {{.State.Status}} (exit {{.State.ExitCode}})' "$REHEARSAL_CONTAINER" >&2 || true
+    # Do not emit database logs: failed restore statements may contain data.
+    # Inspect the disposable container locally before cleanup if needed.
+  fi
   docker rm -f "$REHEARSAL_CONTAINER" >/dev/null 2>&1 || true
   docker compose unpause "${WRITER_SERVICES[@]}" >/dev/null 2>&1 || true
   rm -rf -- "$WORK_DIR"
@@ -127,11 +132,12 @@ docker run -d --name "$REHEARSAL_CONTAINER" --network "$COMPOSE_NETWORK" \
   -e POSTGRES_DB=flowops -e POSTGRES_USER=flowops -e POSTGRES_PASSWORD=flowops \
   ${REHEARSAL_HOST_PORT:+-p "127.0.0.1:${REHEARSAL_HOST_PORT}:5432"} \
   postgres:16-alpine >/dev/null
-# Probe with a real query, not pg_isready: the official image runs a
-# transient server during first-boot init, so pg_isready can succeed before
-# the final server (and the flowops role/db) exists.
+# Probe the final TCP listener with an authenticated query. The official
+# PostgreSQL image uses a socket-only temporary init server, which may answer
+# both pg_isready and local-socket queries before shutting down.
 server_ready() {
-  docker exec "$REHEARSAL_CONTAINER" psql -U flowops -d flowops -tAc "SELECT 1" >/dev/null 2>&1
+  docker exec -e PGPASSWORD=flowops "$REHEARSAL_CONTAINER" \
+    psql -h 127.0.0.1 -U flowops -d flowops -v ON_ERROR_STOP=1 -tAc "SELECT 1" >/dev/null 2>&1
 }
 for _ in $(seq 1 120); do
   if server_ready; then
@@ -140,7 +146,7 @@ for _ in $(seq 1 120); do
   sleep 1
 done
 server_ready || { echo "Rehearsal postgres never became ready." >&2; exit 1; }
-docker exec -i "$REHEARSAL_CONTAINER" psql -U flowops -d flowops \
+docker exec -i -e PGPASSWORD=flowops "$REHEARSAL_CONTAINER" psql -h 127.0.0.1 -U flowops -d flowops \
   -v ON_ERROR_STOP=1 -q < "${WORK_DIR}/dump.sql" > /dev/null
 stage "restore" "$START"
 
