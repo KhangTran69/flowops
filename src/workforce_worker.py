@@ -69,6 +69,28 @@ def _claim(session):
     return candidate.id, candidate.event_id, candidate.payload_json, lease_token, attempt_number
 
 
+def _active_claim(event_row_id, lease_token, *, remaining: float = 0):
+    record = db.WorkforceAutomationEventRecord
+    return (
+        record.id == event_row_id,
+        record.delivery_status == "PENDING",
+        record.lease_token == lease_token,
+        record.lease_until > db.utcnow() + timedelta(seconds=remaining),
+    )
+
+
+def _finish_without_delivery(session, event_row_id, event_id, lease_token, **values):
+    """Do not overwrite cancellation or a new owner during preflight."""
+    updated = session.execute(update(db.WorkforceAutomationEventRecord).where(
+        *_active_claim(event_row_id, lease_token),
+    ).values(lease_until=None, lease_token=None, **values).execution_options(synchronize_session=False))
+    if updated.rowcount != 1:
+        session.rollback()
+        return {"event_id": event_id, "status": "lease_lost"}
+    session.commit()
+    return {"event_id": event_id, "status": values["delivery_status"]}
+
+
 def run_once(*, timeout: float = 10.0) -> dict | None:
     if not 0 < timeout <= 30:
         raise ValueError("Workforce HTTP timeout must be between zero and 30 seconds.")
@@ -93,38 +115,30 @@ def run_once(*, timeout: float = 10.0) -> dict | None:
             return {"event_id": event_id, "status": "lease_lost"}
         if event.delivery_status == "CANCELLED":
             return {"event_id": event_id, "status": "CANCELLED"}
-        if event.lease_token != lease_token:
+        if session.execute(select(db.WorkforceAutomationEventRecord.id).where(
+            *_active_claim(event_row_id, lease_token),
+        )).scalar_one_or_none() is None:
             return {"event_id": event_id, "status": "lease_lost"}
         if request is None or request.tenant_key != event.tenant_key:
-            event.delivery_status = "FAILED"
-            event.lease_until = None
-            event.lease_token = None
-            event.last_error = "Onboarding request is missing or tenant ownership does not match."
-            session.commit()
-            return {"event_id": event_id, "status": "FAILED"}
+            return _finish_without_delivery(session, event_row_id, event_id, lease_token,
+                delivery_status="FAILED", last_error="Onboarding request is missing or tenant ownership does not match.")
         if request.status in {"CANCELLED", "REJECTED", "COMPLETED"}:
-            event.delivery_status = "CANCELLED"
-            event.workflow_status = "CANCELLED"
-            event.lease_until = None
-            event.lease_token = None
-            session.commit()
-            return {"event_id": event_id, "status": "CANCELLED"}
+            return _finish_without_delivery(session, event_row_id, event_id, lease_token,
+                delivery_status="CANCELLED", workflow_status="CANCELLED")
         if event.tenant_key:
             tenant = session.get(db.TenantRecord, event.tenant_key)
             if tenant is None or not tenant.active:
-                event.delivery_status = "FAILED"
-                event.lease_until = None
-                event.lease_token = None
-                event.last_error = "Tenant is missing or inactive; automation was not sent."
-                session.commit()
-                return {"event_id": event_id, "status": "FAILED"}
+                return _finish_without_delivery(session, event_row_id, event_id, lease_token,
+                    delivery_status="FAILED", last_error="Tenant is missing or inactive; automation was not sent.")
         elif mode == "n8n":
-            event.delivery_status = "FAILED"
-            event.lease_until = None
-            event.lease_token = None
-            event.last_error = "Tenant ownership is unknown; map this legacy record before n8n delivery."
-            session.commit()
-            return {"event_id": event_id, "status": "FAILED"}
+            return _finish_without_delivery(session, event_row_id, event_id, lease_token,
+                delivery_status="FAILED", last_error="Tenant ownership is unknown; map this legacy record before n8n delivery.")
+        # Recheck immediately before leaving the database boundary. An HTTP
+        # request can still race cancellation or overrun its nominal timeout.
+        if session.execute(select(db.WorkforceAutomationEventRecord.id).where(
+            *_active_claim(event_row_id, lease_token, remaining=timeout if mode == "n8n" else 0),
+        )).scalar_one_or_none() is None:
+            return {"event_id": event_id, "status": "lease_lost"}
     finally:
         session.close()
     success, error = False, None
