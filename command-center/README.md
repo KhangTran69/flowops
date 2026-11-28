@@ -167,3 +167,10 @@ signed synthetic operator. Workforce section navigation moves focus to the
 new section heading; production identity remains gated. Manual keyboard and
 screen-reader checks are still required. Failed automation retries must not
 replace an active delivery lease.
+
+Workforce request details and asset history move keyboard focus to their
+heading and restore focus to the opening control when closed. The mobile
+record layout stacks action forms at full available width. The synthetic
+browser journey checks these keyboard interactions, a narrow-screen asset
+history and page overflow. Manual screen-reader, zoom, and keyboard review
+remain necessary; this does not release the production workforce browser.

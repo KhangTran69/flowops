@@ -1,4 +1,4 @@
-import { useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { DataState } from '../components/DataState'
 import { PageHeader, JsonView } from '../components/Basics'
 import { RecordTable, type Column } from '../components/RecordTable'
@@ -33,9 +33,9 @@ function List<T extends object>({ path, columns, query = {}, actions, before, ro
   return <>
     {before?.(reload)}
     <DataState loading={records.loading} error={records.error} status={records.status} onRetry={reload}>
-      <RecordTable rows={rows} rowKey={rowKey} columns={actions ? [...columns, { key: 'actions', header: 'Actions', render: r => actions(r, reload) }] : columns} />
+      <RecordTable rows={rows} rowKey={rowKey} columns={actions ? [...columns, { key: 'actions', header: 'Actions', mobileStack: true, render: r => actions(r, reload) }] : columns} />
     </DataState>
-    <nav className="mt-3 flex justify-between items-center" aria-label="Workforce record pages"><button className="btn" disabled={page === 0 || records.loading} onClick={() => setPage(p => p - 1)}>Previous</button><span>Page {page + 1}</span><button className="btn" disabled={records.loading || (records.data?.length ?? 0) < 50} onClick={() => setPage(p => p + 1)}>Next</button></nav>
+    <nav className="mt-3 flex justify-between items-center" aria-label="Workforce record pages"><button className="btn" disabled={page === 0 || records.loading} onClick={() => setPage(p => p - 1)}>Previous</button><span role="status">Page {page + 1}</span><button className="btn" disabled={records.loading || (records.data?.length ?? 0) < 50} onClick={() => setPage(p => p + 1)}>Next</button></nav>
   </>
 }
 async function change(path: string, body: unknown, reload: () => void, method: 'POST' | 'PATCH' = 'POST') {
@@ -63,9 +63,15 @@ function Employees() {
     <Field name="employee_number" label="Employee number" maxLength={64}/><Field name="full_name" label="Full name"/><Field name="work_email" label="Work email" type="email" maxLength={320}/><Field name="department" label="Department" maxLength={120}/><Field name="job_title" label="Job title" maxLength={160}/><Field name="start_date" label="Start date" type="date"/><Field name="manager_subject" label="Manager account subject" maxLength={256}/>
   </Form>} actions={(r,reload)=><div className="space-y-2"><details><summary>Edit employee details</summary><Form title="Update employee" button="Save employee" onSubmit={v=>change(`/workforce/employees/${r.id}`,v,reload,'PATCH')}><Field name="employee_number" label="Employee number" initial={r.employee_number} maxLength={64}/><Field name="full_name" label="Full name" initial={r.full_name}/><Field name="work_email" label="Work email" initial={r.work_email} type="email" maxLength={320}/><Field name="department" label="Department" initial={r.department} maxLength={120}/><Field name="job_title" label="Job title" initial={r.job_title} maxLength={160}/><Field name="start_date" label="Start date" initial={r.start_date} type="date"/><Field name="manager_subject" label="Manager account subject" initial={r.manager_subject} maxLength={256}/></Form></details><details><summary>Edit employee status</summary><Form title="Employee status" button="Save employee status" onSubmit={v=>change(`/workforce/employees/${r.id}/status`,v,reload,'PATCH')}><label>Employment status<select name="status" className="input" defaultValue={r.status}>{['ACTIVE','LEAVE','TERMINATED'].map(s=><option key={s}>{s}</option>)}</select></label></Form></details></div>}/>
 }
+function useDetailFocus(id: number) {
+  const heading = useRef<HTMLHeadingElement>(null)
+  useEffect(() => { heading.current?.focus() }, [id])
+  return heading
+}
 function RequestDetail({ id, close }: { id: number; close: () => void }) {
   const detail = usePoll<WorkforceRequestDetail>('/workforce/onboarding-requests/' + id)
-  return <section className="card p-4 space-y-3 mb-4"><h2 className="text-lg font-semibold">Request #{id}</h2><button className="btn" onClick={close}>Close details</button>
+  const heading = useDetailFocus(id)
+  return <section id="workforce-request-detail" aria-labelledby="workforce-request-heading" className="card p-4 space-y-3 mb-4"><h2 id="workforce-request-heading" ref={heading} tabIndex={-1} className="text-lg font-semibold">Request #{id}</h2><button className="btn" onClick={close}>Close details</button>
     <DataState loading={detail.loading} error={detail.error} status={detail.status} onRetry={detail.reload}>{detail.data && <>
       <p>{detail.data.employee_name} · {detail.data.status}</p>
       <p>Manager: {detail.data.manager_subject}</p><p>Rejection reason: {detail.data.rejection_reason ?? '—'}</p>
@@ -76,11 +82,13 @@ function RequestDetail({ id, close }: { id: number; close: () => void }) {
 }
 function Requests({ approvals }: { approvals: boolean }) {
   const [selected, setSelected] = useState<number | null>(null)
-  return <>{selected !== null && <RequestDetail id={selected} close={() => setSelected(null)}/>}
+  const opener = useRef<HTMLButtonElement>(null)
+  function close() { setSelected(null); requestAnimationFrame(() => opener.current?.focus()) }
+  return <>{selected !== null && <RequestDetail id={selected} close={close}/>}
     <List<WorkforceRequest> path="/workforce/onboarding-requests" query={approvals ? {status:'PENDING_APPROVAL'} : {}} columns={[
       {key:'id',header:'Request'}, {key:'employee_name',header:'Employee'}, {key:'department',header:'Department'}, {key:'manager_subject',header:'Manager'}, {key:'start_date',header:'Start date'}, {key:'status',header:'Status'},
     ]} before={!approvals ? reload => <Form title="Start onboarding" button="Create draft" onSubmit={v => change('/workforce/onboarding-requests',{employee_id:Number(v.employee_id)},reload)}><Field name="employee_id" label="Employee ID" type="number"/></Form> : undefined}
-      actions={(r,reload) => <div className="flex flex-wrap gap-1"><button className="btn" onClick={() => setSelected(r.id)}>Details #{r.id}</button>
+      actions={(r,reload) => <div className="flex flex-wrap gap-1"><button className="btn" aria-expanded={selected===r.id} aria-controls={selected===r.id?'workforce-request-detail':undefined} onClick={e => { opener.current=e.currentTarget; setSelected(r.id) }}>Details #{r.id}</button>
         {r.status === 'DRAFT' && <><Action label="Submit for approval" path={`/workforce/onboarding-requests/${r.id}/submit`} reload={reload}/><details><summary>Edit draft</summary><Form title="Change draft employee" button="Save draft" onSubmit={v=>change(`/workforce/onboarding-requests/${r.id}`,{employee_id:Number(v.employee_id)},reload,'PATCH')}><Field name="employee_id" label="Draft employee ID" type="number" initial={String(r.employee_id)}/></Form></details></>}
         {r.status === 'PENDING_APPROVAL' && approvals && <><Form title="Approve request" button="Approve" onSubmit={v=>change(`/workforce/onboarding-requests/${r.id}/approve`,{comment:String(v.comment).trim()||null},reload)}><Field name="comment" label="Approval comment" required={false} maxLength={2000}/></Form><Form title="Reject request" button="Reject" onSubmit={v => change(`/workforce/onboarding-requests/${r.id}/reject`,{reason:String(v.reason)},reload)}><Field name="reason" label="Rejection reason" maxLength={2000}/></Form></>}
         {['DRAFT','PENDING_APPROVAL','APPROVED','IN_PROGRESS'].includes(r.status) && !approvals && <Action label="Cancel request" path={`/workforce/onboarding-requests/${r.id}/cancel`} reload={reload}/>}
@@ -111,14 +119,17 @@ function Tasks() {
 }
 function AssetHistory({ id, close }: {id:number;close:()=>void}) {
   const history = usePoll<WorkforceAssignment[]>(`/workforce/assets/${id}/history`)
-  return <section className="card p-4 mb-4"><h2 className="text-lg font-semibold">Asset #{id} assignment history</h2><button className="btn" onClick={close}>Close history</button><DataState loading={history.loading} error={history.error} status={history.status} onRetry={history.reload}><RecordTable rows={history.data ?? []} columns={[{key:'employee_id',header:'Employee'},{key:'assigned_by',header:'Assigned by'},{key:'assigned_at',header:'Assigned',render:r=>fmtDate(r.assigned_at)},{key:'returned_at',header:'Returned',render:r=>fmtDate(r.returned_at)},{key:'return_notes',header:'Notes'}]}/></DataState></section>
+  const heading = useDetailFocus(id)
+  return <section id="workforce-asset-history" aria-labelledby="workforce-asset-heading" className="card p-4 mb-4"><h2 id="workforce-asset-heading" ref={heading} tabIndex={-1} className="text-lg font-semibold">Asset #{id} assignment history</h2><button className="btn" onClick={close}>Close history</button><DataState loading={history.loading} error={history.error} status={history.status} onRetry={history.reload}><RecordTable rows={history.data ?? []} columns={[{key:'employee_id',header:'Employee'},{key:'assigned_by',header:'Assigned by'},{key:'assigned_at',header:'Assigned',render:r=>fmtDate(r.assigned_at)},{key:'returned_at',header:'Returned',render:r=>fmtDate(r.returned_at)},{key:'return_notes',header:'Notes'}]}/></DataState></section>
 }
 function Assets() {
   const [selected,setSelected] = useState<number|null>(null)
-  return <>{selected!==null && <AssetHistory id={selected} close={()=>setSelected(null)}/>}
+  const opener = useRef<HTMLButtonElement>(null)
+  function close() { setSelected(null); requestAnimationFrame(() => opener.current?.focus()) }
+  return <>{selected!==null && <AssetHistory id={selected} close={close}/>}
   <List<WorkforceAsset> path="/workforce/assets" columns={[{key:'id',header:'ID'},{key:'asset_tag',header:'Asset tag'},{key:'serial_number',header:'Serial'},{key:'category',header:'Category'},{key:'brand_model',header:'Model'},{key:'condition',header:'Condition'},{key:'status',header:'Status'},{key:'employee_id',header:'Employee'}]}
     before={reload=><Form title="Add synthetic asset" button="Add asset" onSubmit={v=>change('/workforce/assets',{...v,serial_number:v.serial_number||null},reload)}><Field name="asset_tag" label="Asset tag" maxLength={64}/><Field name="serial_number" label="Serial number" required={false} maxLength={120}/><Field name="category" label="Category" maxLength={80}/><Field name="brand_model" label="Brand and model"/><label>Condition<select className="input" name="condition">{['GOOD','FAIR','POOR','DAMAGED'].map(v=><option key={v}>{v}</option>)}</select></label></Form>}
-    actions={(r,reload)=><div className="space-y-2"><button className="btn" onClick={()=>setSelected(r.id)}>History #{r.id}</button>{r.status==='AVAILABLE' && <Form title="Assign asset" button="Assign" onSubmit={v=>change(`/workforce/assets/${r.id}/assign`,{employee_id:Number(v.employee_id)},reload)}><Field name="employee_id" label="Employee ID" type="number"/></Form>}{r.status==='ASSIGNED' && <Form title="Return asset" button="Return asset" onSubmit={v=>change(`/workforce/assets/${r.id}/return`,{notes:String(v.notes).trim()||null},reload)}><Field name="notes" label="Return notes" required={false} maxLength={1000}/></Form>}{r.status!=='ASSIGNED' && <details><summary>Change inventory status</summary><Form title="Inventory status" button="Save asset status" onSubmit={v=>change(`/workforce/assets/${r.id}/status`,v,reload,'PATCH')}><label>Inventory status<select name="status" className="input" defaultValue={r.status}>{['AVAILABLE','MAINTENANCE','RETIRED'].map(s=><option key={s}>{s}</option>)}</select></label><label>Condition<select name="condition" className="input" defaultValue={r.condition}>{['GOOD','FAIR','POOR','DAMAGED'].map(s=><option key={s}>{s}</option>)}</select></label></Form></details>}</div>}/>
+    actions={(r,reload)=><div className="space-y-2"><button className="btn" aria-expanded={selected===r.id} aria-controls={selected===r.id?'workforce-asset-history':undefined} onClick={e=>{opener.current=e.currentTarget;setSelected(r.id)}}>History #{r.id}</button>{r.status==='AVAILABLE' && <Form title="Assign asset" button="Assign" onSubmit={v=>change(`/workforce/assets/${r.id}/assign`,{employee_id:Number(v.employee_id)},reload)}><Field name="employee_id" label="Employee ID" type="number"/></Form>}{r.status==='ASSIGNED' && <Form title="Return asset" button="Return asset" onSubmit={v=>change(`/workforce/assets/${r.id}/return`,{notes:String(v.notes).trim()||null},reload)}><Field name="notes" label="Return notes" required={false} maxLength={1000}/></Form>}{r.status!=='ASSIGNED' && <details><summary>Change inventory status</summary><Form title="Inventory status" button="Save asset status" onSubmit={v=>change(`/workforce/assets/${r.id}/status`,v,reload,'PATCH')}><label>Inventory status<select name="status" className="input" defaultValue={r.status}>{['AVAILABLE','MAINTENANCE','RETIRED'].map(s=><option key={s}>{s}</option>)}</select></label><label>Condition<select name="condition" className="input" defaultValue={r.condition}>{['GOOD','FAIR','POOR','DAMAGED'].map(s=><option key={s}>{s}</option>)}</select></label></Form></details>}</div>}/>
   </>
 }
 function Automation() {
