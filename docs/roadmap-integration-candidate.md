@@ -5,7 +5,7 @@ review or authorization to merge or deploy.
 
 | PR | Pinned head |
 | --- | --- |
-| 88 (includes React 79, 80, 83, 85) | 420b5d5b725f283b9985a914f07ef4e5dbdede56 |
+| 88 (includes React 79, 80, 83, 85) | 6acef8fe6b121cd19f6f35addac000ede3aaac51 |
 | 81 | 3ff08790dfcd89c7d0c0938e2609a7bf3ff69ed2 |
 | 82 | 7ef36eade2cbd61fa6a3d185c8415322dc8d9dc2 |
 | 87 | 1ac04ca08b80a68a005409e37ea415762582dbeb |
@@ -50,3 +50,15 @@ validated combined head 70f28c7 passed 12/12 with 37 PostgreSQL tests.
 Protected release preflight now rejects absent, disabled or invalid rate
 limits before invoking migrations. Shared admission remains a prerequisite
 for protected deployment, not approval to expose the service publicly.
+
+## Workforce dispatch and coverage follow-up
+
+The candidate includes #88 at 6acef8fe6b121cd19f6f35addac000ede3aaac51: an expired or replaced workforce
+claim cannot enter the external dispatch path or overwrite a newer owner
+through a preflight terminal update. A live n8n claim must have enough time
+remaining for the configured HTTP timeout. Cancellation after the last
+check and remote processing after a timeout remain uncertain external effects.
+Offline regressions cover expired and nearly expired ownership and stale
+preflight completion. The 84% coverage floor from merged #93 is retained.
+The current integration branch remains divergent from main; this change is
+an additive reconciliation, not a complete merge or a validated release.
