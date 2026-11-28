@@ -68,3 +68,10 @@ atomic reset/reseed and development/simulated-adapter guards for both seed
 utilities. The previous #88 head was merged into its stacked base while the
 new dispatch correction was being prepared; draft #96 carries that correction
 for review. Neither new head has been independently validated yet.
+
+## Quota boundary follow-up
+
+#92 now includes 0dd2004fd3cf0d3e48d2c6795e324298e67fa19f: quota ownership is acquired before sampling database
+clock time. Added PostgreSQL regressions for a minute rollover, backwards
+clock, lock ownership at sampling and retryable admission failure. The new
+locking read adds a round trip; no throughput claim is made. CI is pending.

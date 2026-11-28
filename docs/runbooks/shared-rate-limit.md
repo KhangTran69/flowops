@@ -29,3 +29,12 @@ The PostgreSQL regression suite also holds an independent quota-row lock,
 asserts admission fails closed at the lock timeout, releases it, and verifies
 that admission resumes without counting the failed attempt. This is a
 controlled contention fault, not a full database outage or host-loss test.
+
+Admission now locks the identity row before reading the database clock, so a
+request waiting for a concurrent owner is charged against the minute when it
+actually obtains ownership. A clock regression cannot reopen an older window.
+If retention races the initial row lookup, admission fails closed with 503.
+The process and client tests use a fixed logical minute to avoid nondeterministic
+minute-boundary failures while exercising real PostgreSQL transactions; separate
+boundary tests verify rollover and a backwards clock. The extra locking read
+adds a database round trip; representative throughput is still unmeasured.

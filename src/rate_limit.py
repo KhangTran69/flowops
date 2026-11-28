@@ -12,7 +12,7 @@ import os
 import threading
 from collections import Counter
 
-from sqlalchemy import case, delete, func, or_, select, text
+from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -61,6 +61,12 @@ def metric_lines() -> list[str]:
         ]
 
 
+def _database_seconds(connection) -> int:
+    return int(connection.execute(
+        select(func.floor(func.extract("epoch", func.clock_timestamp())))
+    ).scalar_one())
+
+
 def consume(key: str, limit: int) -> tuple[bool, int]:
     """Return (allowed, retry seconds); all callers share one atomic row."""
     if not 1 <= limit <= 100000:
@@ -71,20 +77,28 @@ def consume(key: str, limit: int) -> tuple[bool, int]:
         with db.engine.begin() as connection:
             connection.execute(text("SET LOCAL lock_timeout = '2s'"))
             connection.execute(text("SET LOCAL statement_timeout = '3s'"))
-            seconds = int(connection.execute(
-                select(func.floor(func.extract("epoch", func.clock_timestamp())))
-            ).scalar_one())
+            # Ensure a row exists and take ownership before sampling the clock.
+            # A request delayed by a competing transaction must not consume
+            # quota for a minute that has already ended while it waited.
+            connection.execute(insert(table).values(
+                digest=digest, window_id=0, count=0,
+            ).on_conflict_do_nothing(index_elements=[table.c.digest]))
+            bucket = connection.execute(select(table.c.window_id, table.c.count).where(
+                table.c.digest == digest,
+            ).with_for_update()).one_or_none()
+            if bucket is None:
+                # A retention sweep can delete an old row between the insert
+                # and the locking read. Fail closed and let the caller retry.
+                raise Unavailable("Shared admission unavailable.")
+            seconds = _database_seconds(connection)
             window = seconds // 60
-            stmt = insert(table).values(digest=digest, window_id=window, count=1)
-            stmt = stmt.on_conflict_do_update(
-                index_elements=[table.c.digest],
-                set_={"window_id": window,
-                      "count": case((table.c.window_id < window, 1), else_=table.c.count + 1)},
-                where=or_(table.c.window_id < window,
-                          (table.c.window_id == window) & (table.c.count < limit)),
-            ).returning(table.c.count)
-            allowed = connection.execute(stmt).scalar_one_or_none() is not None
-    except SQLAlchemyError as error:
+            count = 0 if bucket.window_id < window else bucket.count
+            allowed = bucket.window_id <= window and count < limit
+            if allowed:
+                connection.execute(update(table).where(table.c.digest == digest).values(
+                    window_id=window, count=count + 1,
+                ))
+    except (SQLAlchemyError, Unavailable) as error:
         _record("unavailable")
         logging.getLogger(__name__).warning("Shared rate limiter unavailable: %s", type(error).__name__)
         raise Unavailable("Shared admission unavailable.") from error
