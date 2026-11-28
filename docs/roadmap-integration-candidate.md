@@ -75,3 +75,10 @@ for review. Neither new head has been independently validated yet.
 clock time. Added PostgreSQL regressions for a minute rollover, backwards
 clock, lock ownership at sampling and retryable admission failure. The new
 locking read adds a round trip; no throughput claim is made. CI is pending.
+
+Draft #97 (d10765788aa1057aab3d5665ecb2e908a6273a8a) adds keyboard focus entry/return for workforce request and
+asset history panels and full-width action forms on mobile. Its browser
+journey includes keyboard activation and narrow-screen overflow checks.
+Manual accessibility evaluation and new CI are still pending. #95 at dfcf744
+and #96 at 6acef8f independently passed all 12 CI jobs; the historical
+combined 71d5e4b push also completed successfully (run 46202555239).
