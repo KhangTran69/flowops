@@ -104,3 +104,89 @@ def test_postgres_manager_audit_filters_text_entity_ids(workforce):
     other = Actor("other-manager", ("MANAGER",), source="bearer", tenant_key="tenant-a")
     api.app.dependency_overrides[_actor_from_header] = lambda: other
     assert client.get("/workforce/audit").json() == []
+
+
+def test_postgres_concurrent_worker_and_cancellation_fence_delivery(workforce, monkeypatch):
+    from threading import Event
+
+    from src import workforce_worker
+
+    client, request_id = workforce
+    monkeypatch.setenv("FLOWOPS_AUTOMATION_ADAPTER", "n8n")
+    monkeypatch.setenv("FLOWOPS_N8N_WEBHOOK_URL", "https://n8n.example.test/webhook")
+    monkeypatch.setenv("FLOWOPS_N8N_WEBHOOK_SECRET", "synthetic-webhook-key")
+    entered, release = Event(), Event()
+    calls = []
+
+    class Response:
+        status_code = 200
+
+        def raise_for_status(self):
+            pass
+
+    def send(*_args, **kwargs):
+        calls.append(kwargs["headers"]["X-FlowOps-Event-ID"])
+        entered.set()
+        assert release.wait(timeout=10)
+        return Response()
+
+    monkeypatch.setattr(workforce_worker.requests, "post", send)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(workforce_worker.run_once)
+        try:
+            assert entered.wait(timeout=10)
+            second = pool.submit(workforce_worker.run_once)
+            assert second.result(timeout=10) is None
+            assert client.post(f"/workforce/onboarding-requests/{request_id}/cancel").status_code == 200
+        finally:
+            release.set()
+        assert first.result(timeout=20)["status"] == "lease_lost"
+    assert len(calls) == 1
+    with db.SessionLocal() as session:
+        row = session.execute(select(db.WorkforceAutomationEventRecord)).scalar_one()
+        assert row.delivery_status == "CANCELLED" and row.workflow_status == "CANCELLED"
+        assert row.lease_token is None and row.attempts == 1
+    callback = client.post("/workforce/automation/callbacks/provisioning", headers={
+        "X-FlowOps-Automation-Key": "synthetic-test-key",
+    }, json={"eventId": calls[0], "tenantKey": "tenant-a", "outcome": "success"})
+    assert callback.status_code == 409
+
+
+def test_postgres_timeout_after_lease_expiry_cannot_overwrite_recovery(workforce, monkeypatch):
+    from datetime import timedelta
+    from threading import Event
+
+    from src import workforce_worker
+
+    monkeypatch.setenv("FLOWOPS_AUTOMATION_ADAPTER", "n8n")
+    monkeypatch.setenv("FLOWOPS_N8N_WEBHOOK_URL", "https://n8n.example.test/webhook")
+    monkeypatch.setenv("FLOWOPS_N8N_WEBHOOK_SECRET", "synthetic-webhook-key")
+    entered, release = Event(), Event()
+    calls = []
+
+    def send(*_args, **kwargs):
+        calls.append(kwargs["headers"]["X-FlowOps-Event-ID"])
+        entered.set()
+        assert release.wait(timeout=10)
+        raise workforce_worker.requests.Timeout("synthetic timeout")
+
+    monkeypatch.setattr(workforce_worker.requests, "post", send)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        first = pool.submit(workforce_worker.run_once)
+        try:
+            assert entered.wait(timeout=10)
+            with db.SessionLocal() as session:
+                row = session.execute(select(db.WorkforceAutomationEventRecord)).scalar_one()
+                row.lease_until = db.utcnow() - timedelta(seconds=1)
+                session.commit()
+            with db.SessionLocal() as session:
+                recovered = workforce_worker._claim(session)
+                assert recovered is not None and recovered[4] == 2
+        finally:
+            release.set()
+        assert first.result(timeout=20)["status"] == "lease_lost"
+    assert len(calls) == 1
+    with db.SessionLocal() as session:
+        row = session.execute(select(db.WorkforceAutomationEventRecord)).scalar_one()
+        assert row.delivery_status == "PENDING" and row.lease_token == recovered[3]
+        assert row.attempts == 2 and row.last_error is None
