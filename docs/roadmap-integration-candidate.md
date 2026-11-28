@@ -82,3 +82,29 @@ journey includes keyboard activation and narrow-screen overflow checks.
 Manual accessibility evaluation and new CI are still pending. #95 at dfcf744
 and #96 at 6acef8f independently passed all 12 CI jobs; the historical
 combined 71d5e4b push also completed successfully (run 46202555239).
+
+## Reconciled main and operator recovery follow-up
+
+Main at 13fd8c7bc3300f58821fdfd9cbef95b48be811c6 includes #89 and the previous #90 head (75cffb4).
+Recursive tree comparison found 13 overlapping main changes; their differing
+lines were reconciled by the existing candidate's React, shared admission and
+CI additions. The integration-only commit records main as a second parent;
+no pull request is merged and no deployment is authorized.
+
+#97 at bdd002c passed 12/12 (46203241481); combined 6062069 passed
+12/12 (46203249345); #92 at 0dd2004 passed 12/12 (46202889575).
+New pinned changes: #98 debbd88 (Vercel automatic Git deployment policy),
+#99 d7a46db (connector edit/checkpoint serialization), #96 47bb217
+(PostgreSQL worker cancellation and timeout regression tests). These new
+heads require independent and consolidated CI. Existing Vercel failures
+are external quota statuses, not GitHub CI outcomes. The Vercel configuration
+root and project settings remain unverified; no required check is removed.
+
+Review order: merged #89 and #90 are prerequisites; #98, #95, #92 and #99
+are independently reviewable, subject to resolving their current base
+conflicts and retesting. Reconcile #94 analytics into the remaining React
+stack; review #96 and #97 on the existing triggers/KB base before moving the
+stack to main. Confirm CI for each actual resulting head before release.
+Real identity, provider sandboxes, representative staging and manual WCAG
+remain gates. The isolated candidate is not evidence that all individual
+PRs can yet merge without conflicts.

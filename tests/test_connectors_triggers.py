@@ -444,3 +444,51 @@ def test_connector_webhook_rejects_missing_stable_id_and_bad_shapes(client, payl
     assert response.status_code == 422
     with db.SessionLocal() as session:
         assert session.query(db.EventRecord).count() == 0
+
+
+def test_connector_edit_and_resume_preserve_or_reset_checkpoint(client, monkeypatch):
+    import hashlib
+    import json
+
+    monkeypatch.setenv("FLOWOPS_CONNECTOR_ALLOWED_HOSTS_JSON", '{"*":["j.example"]}')
+    payload = {
+        "name": "Paged source", "connector_type": "jira",
+        "config": {"base_url": "https://j.example", "email": "b@x",
+                   "api_token_env": "FLOWOPS_CONNECTOR_JIRA_API_TOKEN", "jql": "project=OPS"},
+    }
+    result = client.post("/connectors", json=payload, headers=ADMIN)
+    assert result.status_code == 201, result.text
+    connector_id = result.json()["id"]
+    path = f"/connectors/{connector_id}"
+    with db.SessionLocal() as session:
+        record = session.get(db.ConnectorRecord, connector_id)
+        state = {"cursor": "opaque-page", "config_digest": hashlib.sha256(record.config_json.encode()).hexdigest(),
+                 "failures": 5, "last_batch": 50}
+        record.cursor_json = json.dumps(state)
+        record.last_polled_at = db.utcnow()
+        session.commit()
+
+    reordered = dict(reversed(list(payload["config"].items())))
+    renamed = {**payload, "name": "Renamed source", "config": reordered}
+    assert client.put(path, json=renamed, headers=ADMIN).status_code == 200
+    with db.SessionLocal() as session:
+        record = session.get(db.ConnectorRecord, connector_id)
+        assert json.loads(record.cursor_json) == state
+        assert record.last_polled_at is not None
+
+    assert client.put(path, json={**renamed, "enabled": False}, headers=ADMIN).status_code == 200
+    assert client.put(path, json=renamed, headers=ADMIN).status_code == 200
+    with db.SessionLocal() as session:
+        record = session.get(db.ConnectorRecord, connector_id)
+        assert record.last_polled_at is None
+        assert json.loads(record.cursor_json) == {**state, "failures": 0}
+
+    changed = {**renamed, "config": {**reordered, "jql": "project=NEW"}}
+    assert client.put(path, json=changed, headers=ADMIN).status_code == 200
+    with db.SessionLocal() as session:
+        record = session.get(db.ConnectorRecord, connector_id)
+        assert record.cursor_json is None and record.last_polled_at is None
+        assert connectors.connector_due(record, db.utcnow())
+        logs = session.query(db.ExecutionLogRecord).filter_by(action="connector.updated").all()
+        assert len(logs) == 4 and all(log.actor_subject for log in logs)
+        assert all("opaque-page" not in (log.detail or "") for log in logs)
