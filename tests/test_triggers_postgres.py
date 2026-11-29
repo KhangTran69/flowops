@@ -27,6 +27,7 @@ def pg_session():
         session.rollback()
     finally:
         session.close()
+        db.Base.metadata.drop_all(bind=db.engine)
 
 
 def _create_event_source(session, key="pg-test-source"):
