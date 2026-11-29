@@ -685,3 +685,52 @@ def test_workforce_retry_does_not_replace_active_delivery_lease(workforce_client
     with db.SessionLocal() as session:
         row = session.execute(select(db.WorkforceAutomationEventRecord)).scalar_one()
         assert row.lease_token == "active-worker" and row.workflow_status == "FAILED"
+
+@pytest.mark.parametrize("seconds_remaining", [-1, 1])
+def test_worker_refuses_dispatch_without_sufficient_live_lease(workforce_client, monkeypatch, seconds_remaining):
+    client, set_actor = workforce_client
+    _, _ = _approved_request(client, set_actor)
+    from src import workforce_worker
+    original_claim = workforce_worker._claim
+
+    def shorten_claim(session):
+        claimed = original_claim(session)
+        assert claimed is not None
+        with db.SessionLocal() as other:
+            row = other.get(db.WorkforceAutomationEventRecord, claimed[0])
+            row.lease_until = db.utcnow() + timedelta(seconds=seconds_remaining)
+            other.commit()
+        return claimed
+
+    monkeypatch.setattr(workforce_worker, "_claim", shorten_claim)
+    monkeypatch.setenv("FLOWOPS_AUTOMATION_ADAPTER", "n8n")
+    monkeypatch.setenv("FLOWOPS_N8N_WEBHOOK_URL", "https://n8n.example.test/webhook")
+    monkeypatch.setenv("FLOWOPS_N8N_WEBHOOK_SECRET", "synthetic-secret")
+    monkeypatch.setattr(workforce_worker.requests, "post", lambda *a, **kw: pytest.fail("stale claim dispatched"))
+    assert workforce_worker.run_once()["status"] == "lease_lost"
+    with db.SessionLocal() as session:
+        row = session.execute(select(db.WorkforceAutomationEventRecord)).scalar_one()
+        assert row.delivery_status == "PENDING" and row.attempts == 1
+        assert row.lease_token is not None
+
+
+def test_worker_preflight_cannot_overwrite_reclaimed_event(workforce_client):
+    client, set_actor = workforce_client
+    _, _ = _approved_request(client, set_actor)
+    from src.workforce_worker import _claim, _finish_without_delivery
+
+    with db.SessionLocal() as session:
+        original = _claim(session)
+        assert original is not None
+        row = session.get(db.WorkforceAutomationEventRecord, original[0])
+        row.lease_until = db.utcnow() - timedelta(seconds=1)
+        session.commit()
+        replacement = _claim(session)
+        assert replacement is not None and replacement[3] != original[3]
+
+    with db.SessionLocal() as session:
+        result = _finish_without_delivery(session, original[0], original[1], original[3], delivery_status="FAILED")
+        assert result["status"] == "lease_lost"
+        row = session.get(db.WorkforceAutomationEventRecord, original[0])
+        assert row.delivery_status == "PENDING" and row.lease_token == replacement[3]
+        assert row.attempts == 2
