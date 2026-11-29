@@ -509,3 +509,26 @@ def test_exhausted_corrupt_job_is_reaped_without_rollback_loop(client, raw):
     assert worker.run_once() is None
     with db.SessionLocal() as session:
         assert session.query(db.ExecutionLogRecord).filter_by(action="workflow.job.exhausted").count() == 1
+
+@pytest.mark.parametrize("raw", ["[]", "{", '{"value":1e999}', '{"deep":' + "[" * 140 + "0" + "]" * 140 + "}"])
+def test_operator_job_views_remain_available_for_corrupt_records(client, raw):
+    with db.SessionLocal() as session:
+        broken = jobs.enqueue_job(session, job_type=jobs.JOB_ONBOARDING_ITEM, payload={})
+        broken.payload_json = raw
+        broken.result_json = raw
+        broken.status = "failed"
+        broken.last_error = "Stored payload requires reconciliation"
+        healthy = jobs.enqueue_job(session, job_type=jobs.JOB_ONBOARDING_ITEM, payload={"item_id": 1})
+        healthy.result_json = '{"completed":true}'
+        ids = broken.id, healthy.id
+        session.commit()
+    listing = client.get("/workflow-jobs")
+    assert listing.status_code == 200, listing.text
+    records = {entry["id"]: entry for entry in listing.json()}
+    assert records[ids[0]]["payload"] is None and records[ids[0]]["result"] is None
+    assert records[ids[1]]["payload"] == {"item_id": 1}
+    assert records[ids[1]]["result"] == {"completed": True}
+    detail = client.get(f"/workflow-jobs/{ids[0]}")
+    assert detail.status_code == 200
+    assert detail.json()["status"] == "failed"
+    assert detail.json()["last_error"] == "Stored payload requires reconciliation"
