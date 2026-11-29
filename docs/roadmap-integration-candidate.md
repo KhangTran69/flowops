@@ -163,3 +163,9 @@ The 0aaad01 candidate passed all 12 jobs (46244446184), with 84.62% coverage, 66
 #109 226785aa93c8fe0fde5007634ee81f27bd69193e bounds periodic workflow sweeps to one visit per running ID, skips contended PostgreSQL rows and retains detached result snapshots; explicit event/operator ticks retain their existing lock semantics. #110 32a6e80e06e2dfb0e27f1c7d3170a3e6d1d79a2e reuses #108's defensive decoder for job payload/result views. Both stack on #108 and preserve prior combined lease regressions. New independent and combined CI pending. No coverage floor, security gate, schema or production access changes.
 
 #111 dcf7d63e4ee908f8c5a8a7df5304324200c50bcc adds linked-step recovery for corrupt or mismatched scheduled job envelopes, stacked on #109. Tests exercise malformed payloads, mismatched peer identifiers and abandoned attempts against SQLite and PostgreSQL. The new candidate preserves #110's operator views and all earlier claim protections. CI required before release review.
+
+## Trigger delivery terminal consistency and persisted graph boundaries
+
+#111 dcf7d63 and combined 11417f0 passed 12/12 CI jobs (46246119250, 46246167577); intermediate 2dd9ddc also passed 12/12 (46245972140). 11417f0 measured 84.83% coverage, 686 offline passes, 80 PostgreSQL passes, 152/152 terminal paced jobs, p95 3568.85 ms, drain 1.557 s, zero backlog, and 8.4 s disposable recovery. Intermediate recovery was 9.2 s. These are historical non-production observations.
+
+#112 e9867712ce438955e8c0063bafb18bac1c2fc016 binds trigger job execution to recorded delivery identity and payload and reconciles terminal failure; #113 a07ff705a314fbb8688af1dd293f51f7ae73fa7c rejects corrupt persisted graph gates before dispatch and fails the affected run with audit evidence. Both stack on #111; unchanged candidate file hashes matched their base before applying the disjoint diffs. New CI required. Ambiguous recovery, scale and external gates remain open.

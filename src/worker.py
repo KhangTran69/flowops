@@ -310,20 +310,42 @@ def _notify_worker_failure(
     )
 
 
+def _linked_trigger_delivery(session: Session, payload: dict[str, Any]) -> db.TriggerDeliveryRecord | None:
+    delivery_id = payloads.record_id(payload.get("delivery_id"))
+    if delivery_id is None:
+        return None
+    return session.execute(
+        select(db.TriggerDeliveryRecord).where(
+            db.TriggerDeliveryRecord.id == delivery_id,
+            db.TriggerDeliveryRecord.trigger_key == payload.get("trigger_key"),
+            db.TriggerDeliveryRecord.event_id == payload.get("event_id"),
+        ).with_for_update().execution_options(populate_existing=True)
+    ).scalar_one_or_none() if isinstance(payload.get("trigger_key"), str) and isinstance(payload.get("event_id"), str) else None
+
+
+def _fail_trigger_delivery(session: Session, payload: dict[str, Any], error: str) -> None:
+    delivery = _linked_trigger_delivery(session, payload)
+    if delivery is not None and delivery.status in {"received", "queued"}:
+        triggers.update_delivery(session, delivery, status="failed", error=error[:2000])
+
+
 def _complete_trigger_job(
     session: Session,
     job: db.WorkflowJobRecord,
     payload: dict[str, Any],
 ) -> dict[str, Any]:
     """Execute a trigger delivery and create the target resource."""
-    delivery_id = payload.get("delivery_id")
-    trigger_key = payload.get("trigger_key")
-    event_payload = payload.get("event_payload", {})
-
-    delivery = session.get(db.TriggerDeliveryRecord, delivery_id)
+    delivery = _linked_trigger_delivery(session, payload)
     if delivery is None:
-        raise _PermanentJobError("Trigger delivery not found.")
-    trigger = session.get(db.TriggerRecord, trigger_key)
+        raise _PermanentJobError("Trigger delivery identity mismatch or not found.")
+    if delivery.status == "succeeded":
+        return {"request_id": delivery.request_id}
+    if delivery.status not in {"received", "queued"}:
+        raise _PermanentJobError("Trigger delivery is already terminal.")
+    event_payload = payloads.decode_object(delivery.payload_json)
+    if event_payload is None:
+        raise _PermanentJobError("Invalid stored trigger delivery payload.")
+    trigger = session.get(db.TriggerRecord, delivery.trigger_key)
     if trigger is None or not trigger.active:
         raise _PermanentJobError("Trigger not found.")
     source = session.get(db.EventSourceRecord, trigger.source_key)
@@ -493,6 +515,8 @@ def _execute_job(
                 str(error),
                 retryable=False,
             )
+            if status == "failed":
+                _fail_trigger_delivery(session, payload, str(error))
             session.commit()
             return status or "fenced"
         except Exception as error:
@@ -507,6 +531,8 @@ def _execute_job(
                 str(error),
                 retryable=True,
             )
+            if status == "failed":
+                _fail_trigger_delivery(session, payload, str(error))
             session.commit()
             return status or "fenced"
 
@@ -584,10 +610,7 @@ def run_once(
                 if not linked and payload is not None:
                     _cascade_terminal_failure(session, payload)
             elif payload is not None and exhausted.job_type == JOB_TRIGGER_EXECUTE:
-                delivery_id = payloads.record_id(payload.get("delivery_id"))
-                delivery = session.get(db.TriggerDeliveryRecord, delivery_id) if delivery_id is not None else None
-                if delivery is not None and delivery.status in {"received", "queued"}:
-                    triggers.update_delivery(session, delivery, status="failed", error=jobs.EXHAUSTED_LEASE_ERROR)
+                _fail_trigger_delivery(session, payload, jobs.EXHAUSTED_LEASE_ERROR)
             db.log_execution(session, run_id=_new_run_id(), action="workflow.job.exhausted",
                              status="failure", duration_ms=0, detail=f"job #{exhausted.id}; reconciliation required",
                              actor_subject="workflow-worker")

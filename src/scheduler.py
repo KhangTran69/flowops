@@ -268,6 +268,18 @@ def tick(
             session.commit()
         return run
 
+    if not workflow.graph_is_valid(items):
+        run.status = "failed"
+        run.error = "Invalid stored workflow graph; operator reconciliation required."
+        run.completed_at = at
+        run.lease_owner_token = None
+        run.lease_expires_at = None
+        _events(session, run.id, "workflow.run.failed", {"error": run.error})
+        _log(session, "workflow.run.failed", run.request_id, run.error, "scheduler")
+        if commit:
+            session.commit()
+        return run
+
     workflow.apply_graph_transitions(
         session, items, request_id=run.request_id, actor_subject="scheduler"
     )
