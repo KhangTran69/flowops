@@ -174,3 +174,9 @@ record layout stacks action forms at full available width. The synthetic
 browser journey checks these keyboard interactions, a narrow-screen asset
 history and page overflow. Manual screen-reader, zoom, and keyboard review
 remain necessary; this does not release the production workforce browser.
+
+The request creation dialog now uses typed fields and inline, focused error
+feedback rather than a native alert; failed submissions retain their values
+and idempotency key. The synthetic browser smoke exercises an invalid form,
+offboarding creation, keyboard navigation and start/pause/resume/cancel of
+its workflow run. This does not execute or validate live offboarding actions.
