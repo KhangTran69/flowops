@@ -4511,6 +4511,65 @@
     ]
    }
   },
+  "/connectors/{connector_id}/restart-scan": {
+   "post": {
+    "description": "Reset a disabled polling connector's checkpoint without deleting events.",
+    "operationId": "restart_connector_scan_connectors__connector_id__restart_scan_post",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "connector_id",
+      "required": true,
+      "schema": {
+       "title": "Connector Id",
+       "type": "integer"
+      }
+     },
+     {
+      "in": "header",
+      "name": "authorization",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ConnectorOut"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Restart Connector Scan",
+    "tags": [
+     "connectors"
+    ]
+   }
+  },
   "/connectors/{connector_id}/webhook": {
    "post": {
     "description": "Per-connector webhook sink for pushed (webhook-kind) sources.\n\nSlack deliveries are verified against the signing secret when one is\nconfigured; other sinks accept the canonical envelope directly.",

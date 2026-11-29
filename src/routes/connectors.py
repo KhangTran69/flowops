@@ -289,6 +289,26 @@ def update_connector(
     return _connector_out(record)
 
 
+@router.post("/connectors/{connector_id}/restart-scan", response_model=ConnectorOut)
+def restart_connector_scan(
+    connector_id: int,
+    actor: Actor = Depends(_admin_actor),
+    session: Session = Depends(db.get_session),
+) -> ConnectorOut:
+    """Reset a disabled polling connector's checkpoint without deleting events."""
+    record = _locked_connector(session, connector_id, actor)
+    if record.kind != "polling" or record.enabled:
+        raise HTTPException(409, "Disable the polling connector before restarting its scan.")
+    record.cursor_json = None
+    record.last_polled_at = None
+    db.log_execution(
+        session, run_id=str(record.id), action="connector.scan_restarted", status="success",
+        actor_subject=actor.subject, detail=f"id={record.id} type={record.connector_type}",
+    )
+    session.flush()
+    return _connector_out(record)
+
+
 @router.delete("/connectors/{connector_id}")
 def delete_connector(
     connector_id: int,

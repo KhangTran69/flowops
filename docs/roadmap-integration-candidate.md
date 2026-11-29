@@ -108,3 +108,21 @@ stack to main. Confirm CI for each actual resulting head before release.
 Real identity, provider sandboxes, representative staging and manual WCAG
 remain gates. The isolated candidate is not evidence that all individual
 PRs can yet merge without conflicts.
+
+## Identity, recovery and operator lifecycle follow-up
+
+Main 74a3a12485ae552bf552bbc1ad75afea2e92bc6b includes merged #98; its three changed Vercel files match this
+candidate exactly. #98 at 7e3c6a0, #96 at 47bb217, #92 at 9b56f87 and the
+previous combined 094a6e4 each passed all 12 CI jobs. The latter passed
+47 PostgreSQL tests and drained all 152 paced synthetic jobs. These are
+historical, not new staging measurements.
+
+New pins: #100 8f193a9 (bounded JWKS retrieval and rotation), #96 520f041
+(callback-first delivery finalization, timeout and DB-finalization fault
+injection), #99 c33142e (disabled connector scan restart), #97 a8aaa4b
+(accessible request errors and synthetic offboarding lifecycle). The workforce
+route combines callback fencing with existing shared rate-limit enforcement.
+The OpenAPI snapshot includes the intentional connector restart endpoint;
+CI must independently verify the generated snapshot. Production identity,
+provider sandboxes, staging, manual WCAG and Vercel project root verification
+remain required. No external deployment was authorized.

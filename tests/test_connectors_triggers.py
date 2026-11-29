@@ -492,3 +492,63 @@ def test_connector_edit_and_resume_preserve_or_reset_checkpoint(client, monkeypa
         logs = session.query(db.ExecutionLogRecord).filter_by(action="connector.updated").all()
         assert len(logs) == 4 and all(log.actor_subject for log in logs)
         assert all("opaque-page" not in (log.detail or "") for log in logs)
+
+
+def test_restart_disabled_connector_replays_without_duplicate_events(client, monkeypatch):
+    import json
+
+    from src.auth import Actor
+    from src.deps import _actor_from_header
+
+    monkeypatch.setenv("FLOWOPS_CONNECTOR_ALLOWED_HOSTS_JSON", '{"*":["j.example"],"acme":["j.example"]}')
+    with db.SessionLocal() as session:
+        session.add(db.TenantRecord(key="acme", name="Acme", active=True))
+        record = db.ConnectorRecord(name="Paged source", connector_type="jira", kind="polling",
+                                    enabled=True, config_json="{}", tenant_key="acme")
+        session.add(record)
+        session.commit()
+        connector_id = record.id
+
+    calls = []
+
+    class Paged:
+        def fetch_page(self, session, cursor):
+            calls.append(cursor)
+            return [connectors.NormalizedEvent("jira", "issue_updated", "historical", {})], "opaque-next"
+
+    monkeypatch.setattr(connectors, "build_connector", lambda *a, **kw: Paged())
+    assert connectors.poll_all_connectors(only_due=False) == 1
+    restart = f"/connectors/{connector_id}/restart-scan"
+    assert client.post(restart).status_code == 409
+    with db.SessionLocal() as session:
+        record = session.get(db.ConnectorRecord, connector_id)
+        assert json.loads(record.cursor_json)["cursor"] == "opaque-next"
+        record.enabled = False
+        session.commit()
+    original_override = api.app.dependency_overrides.get(_actor_from_header)
+    try:
+        api.app.dependency_overrides[_actor_from_header] = lambda: Actor(
+            "other-admin", ("automation.admin",), source="bearer", tenant_key="other")
+        assert client.post(restart).status_code == 404
+        api.app.dependency_overrides[_actor_from_header] = lambda: Actor(
+            "acme-operator", ("automation.operator",), source="bearer", tenant_key="acme")
+        assert client.post(restart).status_code == 403
+        api.app.dependency_overrides[_actor_from_header] = lambda: Actor(
+            "acme-admin", ("automation.admin",), source="bearer", tenant_key="acme")
+        assert client.post(restart).status_code == 200
+    finally:
+        if original_override is None:
+            api.app.dependency_overrides.pop(_actor_from_header, None)
+        else:
+            api.app.dependency_overrides[_actor_from_header] = original_override
+    with db.SessionLocal() as session:
+        record = session.get(db.ConnectorRecord, connector_id)
+        assert not record.enabled and record.cursor_json is None and record.last_polled_at is None
+        audit = session.query(db.ExecutionLogRecord).filter_by(action="connector.scan_restarted").one()
+        assert audit.actor_subject == "acme-admin" and "opaque-next" not in audit.detail
+        record.enabled = True
+        session.commit()
+    assert connectors.poll_all_connectors(only_due=False) == 0
+    assert calls == [None, None]
+    with db.SessionLocal() as session:
+        assert session.query(db.EventRecord).count() == 1
