@@ -28,6 +28,8 @@ def pg_session():
     finally:
         session.close()
         db.Base.metadata.drop_all(bind=db.engine)
+        # The following standalone benchmark expects an existing empty schema.
+        db.Base.metadata.create_all(bind=db.engine)
 
 
 def _create_event_source(session, key="pg-test-source"):
