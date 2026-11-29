@@ -190,3 +190,110 @@ def test_postgres_timeout_after_lease_expiry_cannot_overwrite_recovery(workforce
         row = session.execute(select(db.WorkforceAutomationEventRecord)).scalar_one()
         assert row.delivery_status == "PENDING" and row.lease_token == recovered[3]
         assert row.attempts == 2 and row.last_error is None
+
+
+@pytest.mark.parametrize("outcome", ["success", "failure"])
+def test_postgres_callback_during_http_timeout_prevents_redelivery(workforce, monkeypatch, outcome):
+    from threading import Event
+
+    from src import workforce_worker
+
+    client, _ = workforce
+    monkeypatch.setenv("FLOWOPS_AUTOMATION_ADAPTER", "n8n")
+    monkeypatch.setenv("FLOWOPS_N8N_WEBHOOK_URL", "https://n8n.example.test/webhook")
+    monkeypatch.setenv("FLOWOPS_N8N_WEBHOOK_SECRET", "synthetic-webhook-key")
+    entered, release = Event(), Event()
+    calls = []
+
+    def send(*_args, **kwargs):
+        calls.append(kwargs["headers"]["X-FlowOps-Event-ID"])
+        entered.set()
+        assert release.wait(timeout=10)
+        raise workforce_worker.requests.Timeout("synthetic timeout after callback")
+
+    monkeypatch.setattr(workforce_worker.requests, "post", send)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        first = pool.submit(workforce_worker.run_once)
+        try:
+            assert entered.wait(timeout=10)
+            response = client.post("/workforce/automation/callbacks/provisioning", headers={
+                "X-FlowOps-Automation-Key": "synthetic-test-key",
+            }, json={"eventId": calls[0], "tenantKey": "tenant-a", "outcome": outcome})
+            assert response.status_code == 200, response.text
+        finally:
+            release.set()
+        assert first.result(timeout=20)["status"] == "lease_lost"
+    assert workforce_worker.run_once() is None
+    assert len(calls) == 1
+    with db.SessionLocal() as session:
+        row = session.execute(select(db.WorkforceAutomationEventRecord)).scalar_one()
+        assert row.delivery_status == "DELIVERED" and row.attempts == 1
+        assert row.workflow_status == ("SUCCEEDED" if outcome == "success" else "FAILED")
+        assert row.lease_token is None and row.lease_until is None
+
+
+def test_postgres_callback_recovers_after_database_finalize_failure(workforce, monkeypatch):
+    from sqlalchemy.exc import OperationalError
+
+    from src import workforce_worker
+    from src.routes import workforce as routes
+
+    client, _ = workforce
+    monkeypatch.setenv("FLOWOPS_AUTOMATION_ADAPTER", "n8n")
+    monkeypatch.setenv("FLOWOPS_N8N_WEBHOOK_URL", "https://n8n.example.test/webhook")
+    monkeypatch.setenv("FLOWOPS_N8N_WEBHOOK_SECRET", "synthetic-webhook-key")
+    calls = []
+
+    class Response:
+        status_code = 200
+
+        def raise_for_status(self):
+            pass
+
+    def send(*_args, **kwargs):
+        calls.append(kwargs["headers"]["X-FlowOps-Event-ID"])
+        return Response()
+
+    def unavailable(*_args):
+        raise OperationalError("synthetic", {}, RuntimeError("private detail"))
+
+    monkeypatch.setattr(workforce_worker.requests, "post", send)
+    with monkeypatch.context() as fault:
+        fault.setattr(routes, "_locked_automation_event", unavailable)
+        with pytest.raises(OperationalError):
+            workforce_worker.run_once()
+    with db.SessionLocal() as session:
+        row = session.execute(select(db.WorkforceAutomationEventRecord)).scalar_one()
+        assert row.delivery_status == "PENDING" and row.lease_token and row.attempts == 1
+
+    response = client.post("/workforce/automation/callbacks/provisioning", headers={
+        "X-FlowOps-Automation-Key": "synthetic-test-key",
+    }, json={"eventId": calls[0], "tenantKey": "tenant-a", "outcome": "success"})
+    assert response.status_code == 200, response.text
+    assert workforce_worker.run_once() is None
+    assert len(calls) == 1
+    with db.SessionLocal() as session:
+        row = session.execute(select(db.WorkforceAutomationEventRecord)).scalar_one()
+        assert row.delivery_status == "DELIVERED" and row.workflow_status == "SUCCEEDED"
+        assert row.lease_token is None and row.attempts == 1
+
+
+def test_postgres_legacy_callback_first_row_is_not_dispatched(workforce, monkeypatch):
+    from src import workforce_worker
+
+    client, _ = workforce
+    event_id = client.get("/workforce/automation/events").json()[0]["event_id"]
+    assert client.post("/workforce/automation/callbacks/provisioning", headers={
+        "X-FlowOps-Automation-Key": "synthetic-test-key",
+    }, json={"eventId": event_id, "tenantKey": "tenant-a", "outcome": "success"}).status_code == 200
+    with db.SessionLocal() as session:
+        row = session.execute(select(db.WorkforceAutomationEventRecord)).scalar_one()
+        row.delivery_status = "PENDING"
+        row.delivered_at = None
+        session.commit()
+    monkeypatch.setenv("FLOWOPS_AUTOMATION_ADAPTER", "n8n")
+    monkeypatch.setattr(workforce_worker.requests, "post", lambda *a, **kw: pytest.fail("terminal callback resent"))
+    assert workforce_worker.run_once() is None
+    with db.SessionLocal() as session:
+        row = session.execute(select(db.WorkforceAutomationEventRecord)).scalar_one()
+        assert row.delivery_status == "DELIVERED" and row.delivered_at is not None
