@@ -207,3 +207,45 @@ def test_scheduled_corrupt_job_recovers_its_own_ledger(client, monkeypatch, scen
         assert session.query(db.WorkflowEventRecord).filter_by(
             run_id=first["id"], event_type="workflow.step.failed"
         ).count() == 1
+
+@pytest.mark.parametrize("scenario", ["malformed", "nested", "predicate", "cycle", "duplicate"])
+def test_corrupt_persisted_graph_blocks_dispatch_and_scheduler_recovers(client, monkeypatch, scenario):
+    from src import worker
+
+    created = client.post("/onboarding-requests", json={
+        "request_type": "onboarding", "employee_name": "Graph fixture",
+        "employee_email": "graph@example.test", "department": "IT",
+        "requester_id": 7, "template": "onboarding-dag",
+    })
+    assert created.status_code == 201
+    request_id = created.json()["id"]
+    run = client.post(f"/onboarding-requests/{request_id}/run").json()
+    with db.SessionLocal() as session:
+        items = session.query(db.ChecklistItemRecord).filter_by(request_id=request_id).order_by(db.ChecklistItemRecord.id).all()
+        step = session.query(db.WorkflowStepRunRecord).filter_by(run_id=run["id"]).one()
+        item = session.get(db.ChecklistItemRecord, step.checklist_item_id)
+        if scenario == "malformed":
+            item.depends_on_json = "{"
+        elif scenario == "nested":
+            item.depends_on_json = "[" * 1200 + "]" * 1200
+        elif scenario == "predicate":
+            item.when_json = '{"bad": true}'
+        elif scenario == "cycle":
+            item.depends_on_json = '["' + item.step_key + '"]'
+        else:
+            items[-1].step_key = items[0].step_key
+        session.commit()
+        job_id = step.job_id
+
+    class NeverAdapter:
+        def execute(self, *args, **kwargs):
+            pytest.fail("corrupt graph dispatched an action")
+
+    monkeypatch.setattr(worker, "ACTION_ADAPTER", NeverAdapter())
+    processed = worker.run_once()
+    assert processed is not None and processed.id == job_id and processed.status == "failed"
+    with db.SessionLocal() as session:
+        stored = session.get(db.WorkflowRunRecord, run["id"])
+        assert stored.status == "failed"
+        assert stored.error
+        assert session.query(db.WorkflowJobRecord).count() == 1
