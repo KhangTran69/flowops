@@ -110,7 +110,10 @@ def _signing_keys(url: str, kid: str) -> list[dict[str, Any]]:
         cache[url] = (keys, expires, now + _JWKS_REFRESH_INTERVAL)
         try:
             keys = _read_signing_keys(url)
-        except (requests.RequestException, KeyError, TypeError, ValueError) as error:
+        except (requests.RequestException, KeyError, TypeError, ValueError, RecursionError) as error:
+            # A slow failed refresh must not consume its own retry cooldown.
+            # Preserve the original expiry; an outage never extends key trust.
+            cache[url] = (keys, expires, time.monotonic() + _JWKS_REFRESH_INTERVAL)
             raise AuthenticationError("Unable to retrieve Entra signing keys.") from error
         now = time.monotonic()
         cache[url] = (keys, now + _JWKS_TTL, now + _JWKS_REFRESH_INTERVAL)
@@ -138,6 +141,10 @@ def _authenticate_jwt(token: str, values: dict[str, str]) -> Actor:
         key_data = matches[0]
         if key_data.get("kty") != "RSA" or key_data.get("use", "sig") != "sig" or key_data.get("alg", "RS256") != "RS256":
             raise ValueError("Unexpected signing key type or purpose.")
+        if "key_ops" in key_data:
+            operations = key_data["key_ops"]
+            if not isinstance(operations, list) or "verify" not in operations:
+                raise ValueError("Signing key does not permit verification.")
         key = jwt.algorithms.RSAAlgorithm.from_jwk(json.dumps(key_data))
         claims = jwt.decode(
             token,

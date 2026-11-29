@@ -33,7 +33,9 @@ accepts only RS256 with a bounded key identifier and integer JWT time claims.
 The signing-key response is bounded to 256 KiB and 100 keys, redirects are
 rejected, and the process caches keys for at most five minutes. An unknown
 key ID can trigger a refresh no more than once every 30 seconds per process;
-expired keys are not accepted during an outage. Known keys can remain valid
+expired keys are not accepted during an outage. Failed refreshes start their
+cooldown when the attempt finishes, without extending the original key expiry.
+Signing keys with declared operations must permit verification. Known keys can remain valid
 until cache expiry; this is not immediate provider-side revocation.
 
 On rotation failure verify issuer/audience and TLS, inspect provider health

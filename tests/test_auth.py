@@ -324,7 +324,10 @@ def test_signed_entra_claims_fail_closed_on_ambiguous_identity(monkeypatch):
         authenticate(base, {"kid": ""})
 
     # Duplicate kid entries and non-signing keys must not be trusted.
-    for bad_keys in ([jwk, jwk], [{**jwk, "use": "enc"}], ["not a key"]):
+    for bad_keys in (
+        [jwk, jwk], [{**jwk, "use": "enc"}], [{**jwk, "key_ops": ["sign"]}],
+        [{**jwk, "key_ops": "verify"}], ["not a key"],
+    ):
         monkeypatch.setattr(_authenticate_jwt, "cache", {}, raising=False)
 
         class BadResponse(Response):
@@ -438,3 +441,54 @@ def test_jwks_rejects_oversized_response_and_closes(monkeypatch):
     with pytest.raises(ValueError, match="size limit"):
         auth._read_signing_keys("https://synthetic.example/keys")
     assert closed == [True]
+
+
+def test_jwks_failed_refresh_cooldown_preserves_expiry_and_recovers(monkeypatch):
+    from src import auth
+
+    clock = [100.0]
+    calls = []
+    original = [{"kid": "old"}]
+    rotated = [{"kid": "new"}]
+    url = "https://synthetic.example/keys"
+
+    def fetch(_url):
+        calls.append(clock[0])
+        if len(calls) == 1:
+            return original
+        if len(calls) == 2:
+            clock[0] += 40
+            raise auth.requests.Timeout("synthetic slow failure")
+        return rotated
+
+    monkeypatch.setattr(auth._authenticate_jwt, "cache", {}, raising=False)
+    monkeypatch.setattr(auth.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(auth, "_read_signing_keys", fetch)
+    assert auth._signing_keys(url, "old") == original
+    clock[0] = 390.0
+    with pytest.raises(AuthenticationError, match="signing keys"):
+        auth._signing_keys(url, "new")
+    # Expiry passed during the failed refresh; no stale keys or immediate retry.
+    for kid in ("old", "new"):
+        with pytest.raises(AuthenticationError, match="signing keys"):
+            auth._signing_keys(url, kid)
+    assert len(calls) == 2
+    clock[0] = 459.0
+    with pytest.raises(AuthenticationError, match="signing keys"):
+        auth._signing_keys(url, "new")
+    assert len(calls) == 2
+    clock[0] = 460.0
+    assert auth._signing_keys(url, "new") == rotated
+    assert len(calls) == 3
+
+
+def test_jwks_parser_recursion_failure_is_authentication_error(monkeypatch):
+    from src import auth
+
+    def fetch(_url):
+        raise RecursionError("synthetic decoder recursion limit")
+
+    monkeypatch.setattr(auth._authenticate_jwt, "cache", {}, raising=False)
+    monkeypatch.setattr(auth, "_read_signing_keys", fetch)
+    with pytest.raises(AuthenticationError, match="signing keys"):
+        auth._signing_keys("https://synthetic.example/keys", "unknown")
