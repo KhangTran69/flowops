@@ -26,6 +26,7 @@ _JWKS_TTL = 300
 _JWKS_REFRESH_INTERVAL = 30
 _MAX_JWKS_BYTES = 256 * 1024
 _MAX_BEARER_BYTES = 16384
+_MAX_JWT_HEADER_DEPTH = 32
 
 
 class AuthenticationError(ValueError):
@@ -131,6 +132,17 @@ def _authenticate_jwt(token: str, values: dict[str, str]) -> Actor:
     _validate_entra_urls(issuer, jwks_url)
     try:
         header = jwt.get_unverified_header(token)
+        # Keep header validation bounded independently of the JSON decoder's
+        # platform-specific recursion limit. No provider lookup for this input.
+        pending = [(header, 0)]
+        while pending:
+            value, depth = pending.pop()
+            if depth > _MAX_JWT_HEADER_DEPTH:
+                raise ValueError("Signing header nesting exceeds limit.")
+            if isinstance(value, dict):
+                pending.extend((item, depth + 1) for item in value.values())
+            elif isinstance(value, list):
+                pending.extend((item, depth + 1) for item in value)
         kid = header.get("kid")
         if not isinstance(kid, str) or not kid or len(kid) > 256 or header.get("alg") != "RS256":
             raise ValueError("Missing key identifier or unsupported algorithm.")

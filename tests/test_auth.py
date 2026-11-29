@@ -494,9 +494,9 @@ def test_jwks_parser_recursion_failure_is_authentication_error(monkeypatch):
         auth._signing_keys("https://synthetic.example/keys", "unknown")
 
 
-def test_entra_nested_header_is_rejected_before_provider_lookup(client, monkeypatch):
+@pytest.mark.parametrize("depth", [33, 1200])
+def test_entra_nested_header_is_rejected_before_provider_lookup(client, monkeypatch, depth):
     import base64
-    import sys
 
     from src import auth
 
@@ -505,7 +505,6 @@ def test_entra_nested_header_is_rejected_before_provider_lookup(client, monkeypa
     monkeypatch.setenv("FLOWOPS_ENTRA_AUDIENCE", "flowops")
     monkeypatch.setenv("FLOWOPS_ENTRA_JWKS_URL", "https://nested.example/keys")
     monkeypatch.setattr(auth.requests, "get", lambda *a, **kw: pytest.fail("malformed header contacted provider"))
-    depth = sys.getrecursionlimit() + 10
     header = b'{"alg":"RS256","kid":"test","extra":' + b"[" * depth + b"0" + b"]" * depth + b"}"
     encoded = base64.urlsafe_b64encode(header).rstrip(b"=").decode("ascii")
     token = encoded + ".e30.AA"
