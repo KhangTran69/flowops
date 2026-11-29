@@ -2,6 +2,7 @@
 
 import asyncio
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
@@ -163,3 +164,29 @@ def test_mcp_workflow_and_trigger_reads_enforce_backend_scope(client, monkeypatc
                        lambda: reader.get_workflow_definition(key), lambda: reader.get_trigger("mcp-trigger")):
         with pytest.raises(FlowOpsToolError, match="403"):
             admin_read()
+
+
+@pytest.mark.parametrize("method", ["get_ticket", "triage_ticket"])
+@pytest.mark.parametrize("ticket_id", ["", "abc", ".", "..", "1/2", "1?x=2", "1#2", "1%2f2", "１２", "1\n", "+1"])
+def test_mcp_ticket_tools_reject_invalid_ids_before_http(method, ticket_id):
+    def unexpected_request(request):
+        pytest.fail("Invalid ticket identifier reached the HTTP transport")
+
+    with httpx.Client(base_url="http://flowops.test", transport=httpx.MockTransport(unexpected_request)) as client:
+        with pytest.raises(FlowOpsToolError, match="Invalid ticket ID"):
+            getattr(FlowOpsTools(client), method)(ticket_id)
+
+
+@pytest.mark.parametrize("ticket_id", ["101", "-101"])
+def test_mcp_ticket_tools_preserve_numeric_ids(ticket_id):
+    requests = []
+
+    def record_request(request):
+        requests.append((request.method, request.url.path))
+        return httpx.Response(200, json={"ticket_id": ticket_id})
+
+    with httpx.Client(base_url="http://flowops.test", transport=httpx.MockTransport(record_request)) as client:
+        reader = FlowOpsTools(client)
+        assert reader.get_ticket(ticket_id)["ticket_id"] == ticket_id
+        assert reader.triage_ticket(ticket_id)["ticket_id"] == ticket_id
+    assert requests == [("GET", f"/tickets/{ticket_id}"), ("POST", f"/tickets/{ticket_id}/ai-triage")]
