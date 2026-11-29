@@ -17,7 +17,10 @@ def _aware(value):
 
 
 @pytest.fixture
-def seeded_db(tmp_path):
+def seeded_db(tmp_path, monkeypatch):
+    monkeypatch.setenv("FLOWOPS_ENVIRONMENT", "development")
+    for adapter in ("ACTION", "AUTOMATION", "AI"):
+        monkeypatch.setenv(f"FLOWOPS_{adapter}_ADAPTER", "simulated")
     db.use_database(f"sqlite:///{tmp_path}/seed-demo.db")
     return tmp_path
 
@@ -45,7 +48,7 @@ def test_seed_reset_clears_stray_rows_and_reseeds(seeded_db):
             priority="normal", tenant_key=TENANT,
         ))
         session.commit()
-    counts = seed(reset=True)
+    counts = seed(reset=True, confirm_disposable_reset=True)
     assert counts["tickets"] == len(TICKET_SPECS)
     with db.SessionLocal() as session:
         assert session.scalar(
@@ -142,3 +145,68 @@ def test_seed_populates_demo_surfaces(seeded_db):
     assert analytics.status_code == 200
     assert "demo" in analytics.text
     assert "pending" in analytics.text
+
+
+@pytest.mark.parametrize("name,value", [
+    ("FLOWOPS_ENVIRONMENT", "production"),
+    ("FLOWOPS_ACTION_ADAPTER", "graph"),
+    ("FLOWOPS_AUTOMATION_ADAPTER", "n8n"),
+    ("FLOWOPS_AI_ADAPTER", "claude"),
+])
+def test_demo_seed_rejects_protected_or_live_configuration(seeded_db, monkeypatch, name, value):
+    from src import workforce_demo
+
+    monkeypatch.setenv(name, value)
+    monkeypatch.setattr(db, "_ensure_tables", lambda: pytest.fail("unsafe seed reached the database"))
+    with pytest.raises(ValueError):
+        seed()
+    with pytest.raises(ValueError):
+        workforce_demo.seed()
+
+
+def test_reset_requires_explicit_confirmation(seeded_db):
+    seed()
+    with pytest.raises(ValueError, match="disposable"):
+        seed(reset=True)
+    with db.SessionLocal() as session:
+        assert _count(session, db.TicketRecord) == len(TICKET_SPECS)
+
+
+def test_failed_reset_rolls_back_original_dataset(seeded_db, monkeypatch):
+    import scripts.seed_demo as demo
+
+    seed()
+    with db.SessionLocal() as session:
+        session.add(db.TicketRecord(
+            ticket_id="PRESERVE-1", requester_id=1, title="Preserve after rollback",
+            status="open", priority="normal", tenant_key=TENANT,
+        ))
+        session.commit()
+
+    def fail_after_delete(_session):
+        raise RuntimeError("synthetic seed failure")
+
+    monkeypatch.setattr(demo, "_seed_tickets", fail_after_delete)
+    with pytest.raises(RuntimeError, match="synthetic seed failure"):
+        seed(reset=True, confirm_disposable_reset=True)
+    with db.SessionLocal() as session:
+        assert _count(session, db.TicketRecord) == len(TICKET_SPECS) + 1
+        assert session.get(db.TenantRecord, TENANT) is not None
+        assert session.scalar(select(db.TicketRecord).where(db.TicketRecord.ticket_id == "PRESERVE-1")) is not None
+
+
+def test_workforce_demo_seed_is_idempotent_and_tenant_bound(seeded_db):
+    from src import workforce_demo
+
+    workforce_demo.seed()
+    workforce_demo.seed()
+    with db.SessionLocal() as session:
+        employee = session.execute(select(db.EmployeeRecord)).scalar_one()
+        request = session.execute(select(db.StaffOnboardingRecord)).scalar_one()
+        asset = session.execute(select(db.ITAssetRecord)).scalar_one()
+        audit = session.execute(select(db.WorkforceAuditRecord)).scalar_one()
+        assert employee.tenant_key == request.tenant_key == asset.tenant_key == audit.tenant_key == TENANT
+        assert request.employee_id == employee.id and request.status == "DRAFT"
+        assert employee.work_email.endswith("@example.test")
+        assert asset.status == "AVAILABLE"
+        assert audit.actor_subject == "demo-seed"

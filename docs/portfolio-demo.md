@@ -67,8 +67,15 @@ An empty database shows empty dashboards. Seed a plausible dataset first:
 
 ```bash
 python -m scripts.seed_demo          # no-op if the demo data already exists
-python -m scripts.seed_demo --reset  # clear every table and reseed from scratch
+python -m scripts.seed_demo --reset --confirm-disposable-reset  # disposable database only
 ```
+
+Both seed entry points require development mode with simulated action,
+automation and AI adapters. A reset deletes all application rows across all
+tenants; run it only against an explicitly disposable database with writers
+stopped. A failed reset rolls back both deletion and reseeding together.
+Prepare synthetic data in an isolated environment before configuring any
+protected demo. Do not weaken the production configuration to run a seed.
 
 The seed writes everything through the normal SQLAlchemy models (no schema
 bypass), works on SQLite and PostgreSQL, and creates:
