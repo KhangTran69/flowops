@@ -155,3 +155,9 @@ New #106 a0353a34a3586825f986ec85d877e9b8494f35fa independently fences workflow 
 ## Dependency reconciliation and durable payload recovery
 
 The 0aaad01 candidate passed all 12 jobs (46244446184), with 84.62% coverage, 667 passing offline tests, 60 PostgreSQL tests, 152/152 paced jobs terminalized, p95 3507.9 ms, drain 1.502 s, zero backlog and 8.6 s disposable recovery rehearsal. #107's prior independent benchmark failed with seven unfinished jobs. Its new head 97d87414e9ff8bbebcfc22748b4ae4f5e659abe9 incorporates #101 through shared dependency base 62f975a, retaining the original three-file review diff. #108 75e4182ba6aca1adc44d31efb5bac6d3640dc2d6 adds defensive durable payload decoding, auditable terminalization and safe recovery identifiers. Combined tree preserves #101/#104/#106 claim corrections and the #107 connector changes. New head CI pending; no production evidence inferred.
+
+## Finite scheduler sweeps and operator recovery views
+
+#108 (75e4182) and f93de31 passed 12/12 CI jobs (46245046885 and 46245188864). Combined coverage 84.79%, 678 offline passes, 71 PostgreSQL passes, paced workload 152/152 terminal, p95 3557.29 ms, drain 1.554 s, zero backlog, and disposable backup/restore 11.0 s (integrity and injected rollback passed). #107 remains green on shared dependency base 62f975a.
+
+#109 226785aa93c8fe0fde5007634ee81f27bd69193e bounds periodic workflow sweeps to one visit per running ID, skips contended PostgreSQL rows and retains detached result snapshots; explicit event/operator ticks retain their existing lock semantics. #110 32a6e80e06e2dfb0e27f1c7d3170a3e6d1d79a2e reuses #108's defensive decoder for job payload/result views. Both stack on #108 and preserve prior combined lease regressions. New independent and combined CI pending. No coverage floor, security gate, schema or production access changes.
