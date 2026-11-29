@@ -849,6 +849,15 @@ def provisioning_callback(payload: CallbackIn,
             raise HTTPException(409, "Conflicting automation outcome for this event.")
         return {"eventId": event.event_id, "workflowStatus": event.workflow_status, "duplicate": True}
     _complete_provisioning(session, event, "n8n", payload.outcome, payload.detail or "")
+    # An authenticated outcome proves the provider reported processing this
+    # event, even when the sending worker lost its HTTP response or DB commit.
+    # Do not allow a timed-out owner to schedule another automatic delivery.
+    event.delivery_status = "DELIVERED"
+    event.delivered_at = event.delivered_at or db.utcnow()
+    event.lease_token = None
+    event.lease_until = None
+    if payload.outcome == "success":
+        event.last_error = None
     return {"eventId": event.event_id, "workflowStatus": event.workflow_status, "duplicate": False}
 
 
@@ -862,9 +871,14 @@ def simulate_provisioning(event_id: str, actor: Actor = Depends(role_actor("IT_A
         raise HTTPException(404, "Automation event not found.")
     if event.workflow_status in {"SUCCEEDED", "FAILED"}:
         return {"eventId": event.event_id, "workflowStatus": event.workflow_status, "duplicate": True}
+    if event.lease_token and event.lease_until and not _is_before(event.lease_until, db.utcnow()):
+        raise HTTPException(409, "Automation delivery is still owned by a worker.")
     _complete_provisioning(session, event, actor.subject, "success")
     event.delivery_status = "DELIVERED"
     event.delivered_at = db.utcnow()
+    event.lease_token = None
+    event.lease_until = None
+    event.last_error = None
     return {"eventId": event.event_id, "workflowStatus": event.workflow_status, "simulated": True}
 
 
