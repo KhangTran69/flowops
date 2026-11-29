@@ -297,3 +297,52 @@ def test_inconsistent_active_ledger_is_quarantined_without_guessing_owner(client
         assert session.query(db.WorkflowEventRecord).filter_by(run_id=first, event_type="workflow.run.failed").count() == 1
         if scenario == "shared":
             assert session.query(db.ExecutionLogRecord).filter_by(action="workflow.job.ambiguous_ledger").count() == 1
+
+def test_scheduler_paged_sweep_bounds_scan_and_defers_new_runs(client, monkeypatch):
+    from src.services import connectors
+
+    db._ensure_tables()
+    def seed(count):
+        ids = []
+        with db.SessionLocal() as session:
+            for index in range(count):
+                request = db.OnboardingRequestRecord(
+                    request_type="onboarding", employee_name="Sweep fixture",
+                    employee_email=f"sweep{index}@example.test", department="IT", requester_id=7,
+                )
+                session.add(request)
+                session.flush()
+                session.add(db.ChecklistItemRecord(
+                    request_id=request.id, step="Approval", step_key="approval",
+                    queue="IT", requires_approval=True, status="pending",
+                ))
+                run = db.WorkflowRunRecord(request_id=request.id)
+                session.add(run)
+                session.flush()
+                ids.append(run.id)
+            session.commit()
+        return ids
+
+    original = seed(33)
+    monkeypatch.setattr(scheduler, "RUN_SWEEP_PAGE_SIZE", 7)
+    real_tick = scheduler.tick
+    visited = []
+    added = []
+
+    def record_tick(session, run_id=None, **kwargs):
+        visited.append(run_id)
+        if not added:
+            added.extend(seed(1))
+        return real_tick(session, run_id, **kwargs)
+
+    monkeypatch.setattr(scheduler, "tick", record_tick)
+    polls = []
+    monkeypatch.setattr(scheduler.triggers, "tick_scheduler", lambda *a, **kw: [])
+    monkeypatch.setattr(connectors, "poll_all_connectors", lambda **kw: polls.append(True) or 0)
+    assert scheduler.tick_all(collect_results=False) == []
+    assert visited == original
+    visited.clear()
+    assert [row.id for row in scheduler.tick_all()] == original + added
+    assert visited == original + added and polls == [True, True]
+    with db.SessionLocal() as session:
+        assert session.query(db.WorkflowJobRecord).count() == 0
