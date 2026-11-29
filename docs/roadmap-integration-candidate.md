@@ -131,3 +131,9 @@ remain required. No external deployment was authorized.
 callback-first transaction order: a committed provider report remains
 DELIVERED even when the parent request is subsequently cancelled. The
 first run reproduced the prior assertion mismatch; the new head needs CI.
+
+## Queue claim scope and MCP identifier follow-up
+
+Main c2c29598652e901b2602fe4602fbbee1f39ae31d is an ancestor of the previous candidate e9edfcb54ed350bd229481e802ee1e7e18d1843c. That candidate passed all 12 CI jobs (run 46242403341). Its included heads for #97 (aeaaf4d), #99 (63f2dda) and #100 (d888b33) also passed all 12 CI jobs independently (runs 46242130478, 46241921972 and 46242001373). The earlier #97 browser failure at 42c5bd5 is superseded by its passing head.
+
+New pins: #101 80a0f84d63288a2d606e698a01385abc129232bf limits PostgreSQL job claim locking to a single candidate and adds an interleaved-session regression; #102 6ab2edc23a87f9be712f5c2cb1d88be132ab0696 rejects malformed MCP ticket identifiers before HTTP dispatch and tests positive and negative numeric IDs. All four changed code/test paths matched main in the previous candidate before applying the respective PR blobs. Independent and combined CI for the new pins remain pending. The 84% coverage floor, dependency versions, benchmark acceptance criteria, and all release gates are unchanged. No production identity, provider sandbox, representative staging, manual accessibility or deployment evidence is inferred.

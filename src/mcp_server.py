@@ -61,12 +61,19 @@ class FlowOpsTools:
         ]
         return filtered[: max(1, min(limit, 100))]
 
+    @staticmethod
+    def _ticket_id(ticket_id: str) -> str:
+        """Match the REST ticket identifier contract before constructing a URL."""
+        if not re.fullmatch(r"-?[0-9]+", ticket_id):
+            raise FlowOpsToolError("Invalid ticket ID: expected a numeric identifier.")
+        return ticket_id
+
     def get_ticket(self, ticket_id: str) -> dict:
-        return self._call("GET", f"/tickets/{ticket_id}")
+        return self._call("GET", f"/tickets/{self._ticket_id(ticket_id)}")
 
     def triage_ticket(self, ticket_id: str) -> dict:
         """Read-only: returns summary, KB matches and validated suggestions."""
-        return self._call("POST", f"/tickets/{ticket_id}/ai-triage")
+        return self._call("POST", f"/tickets/{self._ticket_id(ticket_id)}/ai-triage")
 
     def list_pending_approvals(self) -> list[dict]:
         pending = []
