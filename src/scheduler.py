@@ -19,7 +19,7 @@ from typing import Any
 from sqlalchemy import and_, or_, select, update
 from sqlalchemy.orm import Session
 
-from src import db, jobs, timers, triggers, workflow
+from src import db, jobs, payloads, timers, triggers, workflow
 
 RUN_STATUSES = ("pending", "running", "paused", "cancelled", "completed", "failed")
 ACTIVE_STEP_STATUSES = ("scheduled", "running")
@@ -342,16 +342,15 @@ def advance_from_job(
     now: datetime | None = None,
 ) -> db.WorkflowRunRecord | None:
     """Update a scheduled step ledger and advance its run after a job result."""
-    try:
-        payload = json.loads(job.payload_json)
-    except (TypeError, ValueError):
+    payload = payloads.decode_object(job.payload_json)
+    if payload is None:
         return None
-    run_id = payload.get("run_id")
-    step_run_id = payload.get("step_run_id")
+    run_id = payloads.record_id(payload.get("run_id"))
+    step_run_id = payloads.record_id(payload.get("step_run_id"))
     if run_id is None or step_run_id is None:
         return None
-    run = session.get(db.WorkflowRunRecord, int(run_id))
-    step_run = session.get(db.WorkflowStepRunRecord, int(step_run_id))
+    run = session.get(db.WorkflowRunRecord, run_id)
+    step_run = session.get(db.WorkflowStepRunRecord, step_run_id)
     if (run is None or step_run is None or step_run.run_id != run.id
             or step_run.job_id != job.id or step_run.status not in ACTIVE_STEP_STATUSES
             or run.status in {"cancelled", "completed", "failed"}):

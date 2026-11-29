@@ -5,7 +5,6 @@ delivers once, then commits a conditional transition. A stale owner cannot
 overwrite a takeover or double-finalize the row.
 """
 
-import json
 import os
 import uuid
 from collections.abc import Iterator
@@ -15,7 +14,7 @@ from typing import Any
 from sqlalchemy import and_, or_, select, true, update
 from sqlalchemy.orm import Session
 
-from src import db, jobs
+from src import db, jobs, payloads
 
 DEFAULT_LEASE_SECONDS = 60
 
@@ -176,11 +175,7 @@ def finalize_delivery(
 
 def decode_payload(value: str) -> dict[str, Any] | None:
     """Invalid stored envelopes must be dead-lettered, not crash the daemon."""
-    try:
-        payload = json.loads(value)
-    except (TypeError, ValueError):
-        return None
-    return payload if isinstance(payload, dict) else None
+    return payloads.decode_object(value)
 
 
 def max_attempts_from_environment() -> int:
