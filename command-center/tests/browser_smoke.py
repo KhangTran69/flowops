@@ -212,7 +212,12 @@ def main():
         page.set_viewport_size({'width': 1280, 'height': 900})
         page.goto(base + '/jobs')
         expect(page.get_by_role('heading', name='Workflow jobs')).to_be_visible()
-        job = page.locator('table:visible tbody tr').filter(has_text='onboarding.item.execute').first
+        # The earlier offboarding journey leaves cancelled jobs in this list.
+        # Select an eligible queued job, never assume the newest job is actionable.
+        page.get_by_role('combobox', name='Status', exact=True).select_option('queued')
+        job = page.locator('table:visible tbody tr').filter(has_text='onboarding.item.execute').filter(
+            has=page.get_by_role('cell', name='queued', exact=True)
+        ).first
         expect(job).to_be_visible(timeout=15000)
         job.click()
         expect(page.get_by_role('heading', name='What was requested')).to_be_visible(timeout=15000)
@@ -224,6 +229,7 @@ def main():
         dialog.get_by_role('button', name='Cancel job').click()
         expect(dialog).not_to_be_visible(timeout=15000)
         expect(page.get_by_text('cancelled', exact=True)).to_be_visible(timeout=15000)
+        expect(cancel).not_to_be_visible()
         print('JOBS_PORT_PASS /jobs', flush=True)
         page.goto(base + '/analytics')
         expect(page.get_by_role('heading', name='Run analytics and SLA reporting')).to_be_visible()

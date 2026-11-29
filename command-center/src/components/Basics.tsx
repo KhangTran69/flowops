@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { useId, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import { ArrowLeft, ChevronLeft } from 'lucide-react'
 import { cn } from '../lib/utils'
@@ -19,8 +19,9 @@ export function ProgressBar({ value }: { value: number }) {
   return <div className="h-2 w-full overflow-hidden rounded bg-black/10 dark:bg-white/10" role="progressbar" aria-valuenow={Math.round(value)} aria-valuemin={0} aria-valuemax={100}><div className="h-full bg-[var(--primary)] transition-all" style={{ width: `${Math.max(0, Math.min(100, value))}%` }} /></div>
 }
 export function FilterSelect({ label, value, onChange, options }: { label: string; value: string; onChange: (v: string) => void; options: Array<string | { value: string; label: string }> }) {
+  const labelId = useId()
   const opts = options.map((o) => typeof o === 'string' ? { value: o, label: o } : o)
-  return <label className="text-xs"><span className="label">{label}</span><select className="input" value={value} onChange={(e) => onChange(e.target.value)}>
+  return <label className="text-xs"><span id={labelId} className="label">{label}</span><select aria-labelledby={labelId} className="input" value={value} onChange={(e) => onChange(e.target.value)}>
     <option value="">All</option>{opts.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
   </select></label>
 }
