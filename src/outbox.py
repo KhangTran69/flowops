@@ -46,6 +46,7 @@ def claim_delivery(
     """Claim one due pending delivery for this dispatcher."""
     if lease_seconds <= 0:
         raise ValueError("Notification lease must be positive.")
+    use_wall_clock = now is None
     now = now or db.utcnow()
     token = uuid.uuid4().hex
     table = db.NotificationOutboxRecord
@@ -102,7 +103,13 @@ def claim_delivery(
         if result.rowcount == 1:  # type: ignore[attr-defined]  # rowcount is CursorResult-only at runtime
             session.commit()
             session.expire_all()
-            return session.get(table, notification_id)
+            # The commit releases the row lock. Never return a replacement
+            # owner's token if takeover or terminalization won before reload.
+            checked_at = db.utcnow() if use_wall_clock else now
+            return session.execute(select(table).where(
+                table.id == notification_id, table.status == "pending",
+                table.lease_owner_token == token, table.lease_expires_at > checked_at,
+            )).scalar_one_or_none()
     session.commit()
     return None
 
