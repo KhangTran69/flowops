@@ -48,7 +48,7 @@ jobs:
           python-version: "3.13"
       - name: Install dependencies
         run: python -m pip install -r requirements-dev.txt
-      - name: Coverage floor (83%)
+      - name: Coverage floor (84%)
         run: ./scripts/coverage.sh
 
   lint:
@@ -180,7 +180,7 @@ jobs:
           FLOWOPS_TEST_POSTGRES_URL: postgresql+psycopg://flowops:flowops@127.0.0.1:5432/flowops
         run: |
           pytest -q tests/test_idempotency_postgres.py tests/test_outbox_postgres.py \
-            tests/test_jobs_postgres.py tests/test_outbox_worker_postgres.py tests/test_connectors_postgres.py \
+            tests/test_jobs_postgres.py tests/test_outbox_worker_postgres.py tests/test_connectors_postgres.py tests/test_rate_limit_postgres.py \
             tests/test_offboarding_postgres.py tests/test_ai_postgres.py tests/test_orchestrator_postgres.py tests/test_v13_postgres.py tests/test_triggers_postgres.py
 
       - name: Benchmark disposable PostgreSQL workload

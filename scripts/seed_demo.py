@@ -9,11 +9,12 @@ calls, works on SQLite and PostgreSQL.
 
 Usage:
     python -m scripts.seed_demo          # seed when empty, no-op otherwise
-    python -m scripts.seed_demo --reset  # clear all data rows and reseed
+    python -m scripts.seed_demo --reset --confirm-disposable-reset
 
 ``--reset`` deletes rows from every application table (leaving the schema and
-Alembic's ``alembic_version`` untouched) and reseeds, so it is safe to run
-against a migrated PostgreSQL demo stack. All adapters stay simulated.
+Alembic's ``alembic_version`` untouched) and reseeds in one transaction.
+It requires explicit confirmation and an isolated development database.
+Never run it on shared or production data.
 """
 
 from __future__ import annotations
@@ -35,6 +36,7 @@ from src import db  # noqa: E402
 from src import jobs as jobs_mod  # noqa: E402
 from src import onboarding as workflow  # noqa: E402
 from src.definitions import checksum_for  # noqa: E402
+from src.demo_safety import require_demo_environment  # noqa: E402
 from src.routing import route_ticket  # noqa: E402
 
 TENANT = "demo"
@@ -389,8 +391,11 @@ def _seed_failure_signal(session: Session) -> int:
     return 2
 
 
-def seed(*, reset: bool = False) -> dict[str, int]:
-    """Seed the demo dataset; idempotent unless ``reset`` clears it first."""
+def seed(*, reset: bool = False, confirm_disposable_reset: bool = False) -> dict[str, int]:
+    """Seed the demo dataset; idempotent unless an explicit reset clears it."""
+    require_demo_environment()
+    if reset and not confirm_disposable_reset:
+        raise ValueError("Reset requires explicit confirmation of a disposable database.")
     db._ensure_tables()
     session = db.SessionLocal()
     try:
@@ -405,7 +410,6 @@ def seed(*, reset: bool = False) -> dict[str, int]:
         counts: dict[str, int] = {}
         if reset:
             counts["deleted_rows"] = _delete_all_rows(session)
-            session.commit()
         _seed_tenant(session)
         counts["employees"] = len(_seed_employees(session))
         counts["tickets"] = _seed_tickets(session)
@@ -431,10 +435,16 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--reset", action="store_true",
                         help="delete all existing rows, then reseed the demo dataset")
+    parser.add_argument("--confirm-disposable-reset", action="store_true",
+                        help="confirm that every row in the target database may be deleted")
     args = parser.parse_args(argv)
-    counts = seed(reset=args.reset)
+    if args.reset and not args.confirm_disposable_reset:
+        parser.error("--reset requires --confirm-disposable-reset")
+    if args.confirm_disposable_reset and not args.reset:
+        parser.error("--confirm-disposable-reset requires --reset")
+    counts = seed(reset=args.reset, confirm_disposable_reset=args.confirm_disposable_reset)
     if counts.get("skipped"):
-        print("Demo dataset already present; use --reset to reseed from scratch.")
+        print("Demo dataset already present; use --reset --confirm-disposable-reset only on a disposable database.")
         return 0
     print("Demo dataset seeded:")
     for key in sorted(counts):
