@@ -461,6 +461,9 @@ def tick_all(*, now: datetime | None = None, worker_id: str = "scheduler") -> li
         for run_id in run_ids:
             run = tick(session, run_id, now=now, worker_id=worker_id, skip_locked=True)
             if run is not None:
+                # Later ticks may expire the session identity map. Keep the
+                # completed tick result readable after this sweep closes.
+                session.expunge(run)
                 claimed.append(run)
 
         # Tick trigger scheduler
