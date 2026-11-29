@@ -65,13 +65,19 @@ def test_postgres_callback_and_cancel_serialize_without_deadlock(workforce):
     with ThreadPoolExecutor(max_workers=2) as pool:
         cancelled, completed = pool.submit(cancel), pool.submit(callback)
         assert cancelled.result(timeout=20) == 200
-        assert completed.result(timeout=20) in (200, 409)
+        callback_status = completed.result(timeout=20)
+        assert callback_status in (200, 409)
     assert client.get(f"/workforce/onboarding-requests/{request_id}").json()["status"] == "CANCELLED"
     with db.SessionLocal() as session:
         row = session.execute(select(db.WorkforceAutomationEventRecord)).scalar_one()
-        assert row.delivery_status == "CANCELLED"
-        assert row.workflow_status in {"CANCELLED", "SUCCEEDED"}
-        assert row.lease_token is None
+        # Cancellation cannot retract a provider outcome that committed first.
+        # If cancellation won, the callback must instead be rejected.
+        if callback_status == 200:
+            assert row.delivery_status == "DELIVERED" and row.workflow_status == "SUCCEEDED"
+            assert row.delivered_at is not None
+        else:
+            assert row.delivery_status == "CANCELLED" and row.workflow_status == "CANCELLED"
+        assert row.lease_token is None and row.lease_until is None
 
 
 def test_postgres_duplicate_task_completion_preserves_original_notes(workforce):
