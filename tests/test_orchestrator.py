@@ -320,3 +320,51 @@ def test_corrupt_persisted_graph_blocks_dispatch_and_scheduler_recovers(client, 
         assert stored.status == "failed"
         assert stored.error
         assert session.query(db.WorkflowJobRecord).count() == 1
+
+@pytest.mark.parametrize("scenario", ["shared", "orphan", "terminal"])
+def test_inconsistent_active_ledger_is_quarantined_without_guessing_owner(client, monkeypatch, scenario):
+    from src import worker
+    from src.services import connectors
+
+    def create_run():
+        created = client.post("/onboarding-requests", json={
+            "request_type": "onboarding", "employee_name": "Ledger fixture",
+            "employee_email": "ledger@example.test", "department": "IT",
+            "requester_id": 7, "template": "onboarding-dag",
+        })
+        assert created.status_code == 201
+        return client.post(f"/onboarding-requests/{created.json()['id']}/run").json()["id"]
+
+    first, peer = create_run(), create_run()
+    with db.SessionLocal() as session:
+        step = session.query(db.WorkflowStepRunRecord).filter_by(run_id=first).one()
+        other = session.query(db.WorkflowStepRunRecord).filter_by(run_id=peer).one()
+        job = session.get(db.WorkflowJobRecord, step.job_id)
+        original_job_id = job.id
+        if scenario == "shared":
+            other.job_id = job.id
+        elif scenario == "orphan":
+            step.job_id = None
+        else:
+            job.status = "failed"
+        session.commit()
+
+    class NeverAdapter:
+        def execute(self, *args, **kwargs):
+            pytest.fail("ambiguous ledger dispatched an action")
+
+    monkeypatch.setattr(worker, "ACTION_ADAPTER", NeverAdapter())
+    monkeypatch.setattr(scheduler.triggers, "tick_scheduler", lambda *a, **kw: [])
+    monkeypatch.setattr(connectors, "poll_all_connectors", lambda **kw: 0)
+    if scenario == "shared":
+        failed = worker.run_once()
+        assert failed is not None and failed.id == original_job_id and failed.status == "failed"
+    scheduler.tick_all()
+    with db.SessionLocal() as session:
+        assert session.get(db.WorkflowRunRecord, first).status == "failed"
+        assert session.get(db.WorkflowRunRecord, peer).status == ("failed" if scenario == "shared" else "running")
+        assert session.query(db.WorkflowJobRecord).count() == 2
+        assert session.query(db.WorkflowStepRunRecord).filter_by(run_id=first).one().status == "scheduled"
+        assert session.query(db.WorkflowEventRecord).filter_by(run_id=first, event_type="workflow.run.failed").count() == 1
+        if scenario == "shared":
+            assert session.query(db.ExecutionLogRecord).filter_by(action="workflow.job.ambiguous_ledger").count() == 1
