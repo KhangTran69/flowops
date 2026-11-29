@@ -28,6 +28,8 @@ from src.onboarding import (
     is_step_ready,
     resolve_blocked_steps,
     unmet_prerequisites,
+    validate_graph,
+    WorkflowGraphError,
 )
 
 
@@ -44,6 +46,33 @@ def state_key(item: db.ChecklistItemRecord) -> str:
     return item.step_key or f"item-{item.id}"
 
 
+def _stored_strings(raw: str | None) -> list[str]:
+    if not raw:
+        return []
+    try:
+        value = json.loads(raw)
+    except (TypeError, ValueError, RecursionError) as error:
+        raise WorkflowGraphError("Invalid stored graph metadata.") from error
+    if isinstance(value, str):
+        value = [value]
+    if not isinstance(value, list) or any(not isinstance(entry, str) or not entry.strip() for entry in value):
+        raise WorkflowGraphError("Invalid stored graph metadata.")
+    return value
+
+
+def graph_is_valid(items: Sequence[db.ChecklistItemRecord]) -> bool:
+    """Validate persisted graph topology before allowing any action."""
+    try:
+        validate_graph([
+            {"key": state_key(item), "depends_on": _stored_strings(item.depends_on_json),
+             "when": _stored_strings(item.when_json), "join": item.join_mode or "all"}
+            for item in items
+        ])
+    except (WorkflowGraphError, RecursionError):
+        return False
+    return True
+
+
 def dependencies_of(item: db.ChecklistItemRecord) -> list[str]:
     """Prerequisite keys stored on a checklist row (``[]`` for legacy rows)."""
     raw = getattr(item, "depends_on_json", None)
@@ -51,7 +80,7 @@ def dependencies_of(item: db.ChecklistItemRecord) -> list[str]:
         return []
     try:
         value = json.loads(raw)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, RecursionError):
         return []
     if isinstance(value, str):
         return [value]
@@ -66,7 +95,7 @@ def predicates_of(item: db.ChecklistItemRecord) -> tuple[str, ...]:
         return ()
     try:
         value = json.loads(raw)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, RecursionError):
         return ()
     if isinstance(value, str):
         return (value,)
@@ -97,6 +126,8 @@ def missing_prerequisites(
     item: db.ChecklistItemRecord, items: Sequence[db.ChecklistItemRecord]
 ) -> list[str]:
     """Prerequisite keys that still block the item's declared join."""
+    if not graph_is_valid(items):
+        return ["invalid stored workflow graph; operator reconciliation required"]
     return unmet_prerequisites(step_state(item), step_states(items))
 
 
@@ -104,7 +135,7 @@ def is_ready(
     item: db.ChecklistItemRecord, items: Sequence[db.ChecklistItemRecord]
 ) -> bool:
     """True when the item's declared prerequisite join is satisfied."""
-    return is_step_ready(step_state(item), step_states(items))
+    return graph_is_valid(items) and is_step_ready(step_state(item), step_states(items))
 
 
 def step_output(item: db.ChecklistItemRecord) -> dict[str, Any]:
@@ -118,7 +149,7 @@ def step_output(item: db.ChecklistItemRecord) -> dict[str, Any]:
         return {}
     try:
         value = json.loads(raw)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, RecursionError):
         return {}
     return value if isinstance(value, dict) else {"value": value}
 
@@ -201,6 +232,10 @@ def apply_graph_transitions(
     prerequisite is logged as ``onboarding.item.cascade_blocked``. Both rows
     carry the actor so the audit page shows who caused the cascade.
     """
+    if not graph_is_valid(items):
+        # Never interpret damaged prerequisite/predicate metadata as an empty
+        # gate. Leave checklist records intact for operator reconciliation.
+        return []
     scope = graph_scope(items)
     if context:
         scope["context"] = dict(context)
