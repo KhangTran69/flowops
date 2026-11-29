@@ -1171,7 +1171,12 @@ def _poll_state(record: "db.ConnectorRecord") -> dict[str, Any]:
 def _connector_base_interval(record: "db.ConnectorRecord") -> int:
     config = read_connector_config(record.config_json)
     configured = config.get("poll_interval") if config is not None else None
-    return max(MIN_CONNECTOR_POLL_SECONDS, _safe_int(configured, POLL_INTERVAL_SECONDS))
+    if configured is None:
+        return POLL_INTERVAL_SECONDS
+    try:
+        return max(MIN_CONNECTOR_POLL_SECONDS, int(configured))
+    except (TypeError, ValueError, OverflowError):
+        return POLL_INTERVAL_SECONDS
 
 
 def connector_due(record: "db.ConnectorRecord", now: datetime) -> bool:
