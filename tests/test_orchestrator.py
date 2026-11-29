@@ -197,3 +197,37 @@ def test_workflow_runs_ui_and_metrics(client):
     assert "flowops_dag_runs" in metrics
     assert "flowops_dag_steps" in metrics
     assert "flowops_dag_scheduler_ticks_total" in metrics
+
+def test_scheduler_pass_visits_waiting_runs_once_and_reaches_other_sources(client, monkeypatch):
+    from src.services import connectors
+
+    def create_run():
+        response = client.post("/onboarding-requests", json={
+            "request_type": "onboarding", "employee_name": "Scheduler fixture",
+            "employee_email": "scheduler@example.test", "department": "IT",
+            "requester_id": 7, "template": "onboarding-dag",
+        })
+        assert response.status_code == 201
+        return client.post(f"/onboarding-requests/{response.json()['id']}/run").json()["id"]
+
+    ids = [create_run(), create_run()]
+    calls = []
+    real_tick = scheduler.tick
+
+    def bounded_tick(session, run_id=None, **kwargs):
+        calls.append(run_id)
+        assert len(calls) <= len(ids), "scheduler repeatedly claimed a waiting run"
+        return real_tick(session, run_id, **kwargs)
+
+    polls = []
+    trigger_calls = []
+    monkeypatch.setattr(scheduler, "tick", bounded_tick)
+    monkeypatch.setattr(scheduler.triggers, "tick_scheduler", lambda *a, **kw: trigger_calls.append(True) or [])
+    monkeypatch.setattr(connectors, "poll_all_connectors", lambda **kw: polls.append(True) or 0)
+    for _ in range(2):
+        calls.clear()
+        assert [run.id for run in scheduler.tick_all()] == ids
+        assert calls == ids
+    assert polls == trigger_calls == [True, True]
+    with db.SessionLocal() as session:
+        assert session.query(db.WorkflowJobRecord).count() == 2

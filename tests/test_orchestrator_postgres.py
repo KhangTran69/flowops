@@ -100,3 +100,62 @@ def test_concurrent_start_and_control_replay(client):
         assert session.query(db.ExecutionLogRecord).filter_by(action="workflow.run.paused").count() == 1
     finally:
         session.close()
+
+def test_scheduler_pass_visits_waiting_runs_once_and_reaches_other_sources(client, monkeypatch):
+    from src.services import connectors
+
+    def create_run():
+        response = client.post("/onboarding-requests", json={
+            "request_type": "onboarding", "employee_name": "Scheduler fixture",
+            "employee_email": "scheduler@example.test", "department": "IT",
+            "requester_id": 7, "template": "onboarding-dag",
+        })
+        assert response.status_code == 201
+        return client.post(f"/onboarding-requests/{response.json()['id']}/run").json()["id"]
+
+    ids = [create_run(), create_run()]
+    calls = []
+    real_tick = scheduler.tick
+
+    def bounded_tick(session, run_id=None, **kwargs):
+        calls.append(run_id)
+        assert len(calls) <= len(ids), "scheduler repeatedly claimed a waiting run"
+        return real_tick(session, run_id, **kwargs)
+
+    polls = []
+    trigger_calls = []
+    monkeypatch.setattr(scheduler, "tick", bounded_tick)
+    monkeypatch.setattr(scheduler.triggers, "tick_scheduler", lambda *a, **kw: trigger_calls.append(True) or [])
+    monkeypatch.setattr(connectors, "poll_all_connectors", lambda **kw: polls.append(True) or 0)
+    for _ in range(2):
+        calls.clear()
+        assert [run.id for run in scheduler.tick_all()] == ids
+        assert calls == ids
+    assert polls == trigger_calls == [True, True]
+    with db.SessionLocal() as session:
+        assert session.query(db.WorkflowJobRecord).count() == 2
+
+
+def test_postgres_scheduler_skips_locked_run_and_visits_peer(client, monkeypatch):
+    from src.services import connectors
+    from sqlalchemy import text
+
+    ids = []
+    for _ in range(2):
+        response = client.post("/onboarding-requests", json={
+            "request_type": "onboarding", "employee_name": "Locked fixture",
+            "employee_email": "locked@example.test", "department": "IT",
+            "requester_id": 7, "template": "onboarding-dag",
+        })
+        assert response.status_code == 201
+        ids.append(client.post(f"/onboarding-requests/{response.json()['id']}/run").json()["id"])
+    monkeypatch.setattr(scheduler.triggers, "tick_scheduler", lambda *a, **kw: [])
+    monkeypatch.setattr(connectors, "poll_all_connectors", lambda **kw: 0)
+    with db.SessionLocal() as owner:
+        assert scheduler.claim_run(owner, run_id=ids[0]) is not None
+        # A separate session owns the first row throughout the sweep.
+        with db.engine.connect() as connection:
+            connection.execute(text("SELECT 1"))
+        assert [row.id for row in scheduler.tick_all()] == [ids[1]]
+        owner.rollback()
+    assert [row.id for row in scheduler.tick_all()] == ids
