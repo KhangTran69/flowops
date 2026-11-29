@@ -40,6 +40,22 @@ def _claim(session):
     ).order_by(db.WorkforceAutomationEventRecord.created_at).limit(1).with_for_update(skip_locked=True)).scalar_one_or_none()
     if candidate is None:
         return None
+    if candidate.workflow_status in {"SUCCEEDED", "FAILED"}:
+        # Reconcile legacy callback-first rows without sending again. The
+        # conditional update also protects the development SQLite path.
+        values = {"delivery_status": "DELIVERED", "lease_token": None, "lease_until": None,
+                  "delivered_at": candidate.delivered_at or now}
+        if candidate.workflow_status == "SUCCEEDED":
+            values["last_error"] = None
+        session.execute(update(db.WorkforceAutomationEventRecord).where(
+            db.WorkforceAutomationEventRecord.id == candidate.id,
+            db.WorkforceAutomationEventRecord.delivery_status == "PENDING",
+            db.WorkforceAutomationEventRecord.workflow_status == candidate.workflow_status,
+            or_(db.WorkforceAutomationEventRecord.lease_until.is_(None),
+                db.WorkforceAutomationEventRecord.lease_until < now),
+        ).values(**values).execution_options(synchronize_session=False))
+        session.commit()
+        return None
     if candidate.attempts >= MAX_ATTEMPTS:
         session.execute(update(db.WorkforceAutomationEventRecord).where(
             db.WorkforceAutomationEventRecord.id == candidate.id,
@@ -57,6 +73,9 @@ def _claim(session):
     result = session.execute(update(db.WorkforceAutomationEventRecord).where(
         db.WorkforceAutomationEventRecord.id == candidate.id,
         db.WorkforceAutomationEventRecord.delivery_status == "PENDING",
+        db.WorkforceAutomationEventRecord.workflow_status == "WAITING",
+        db.WorkforceAutomationEventRecord.attempts < MAX_ATTEMPTS,
+        db.WorkforceAutomationEventRecord.next_attempt_at <= now,
         or_(db.WorkforceAutomationEventRecord.lease_until.is_(None),
             db.WorkforceAutomationEventRecord.lease_until < now),
     ).values(lease_until=now + timedelta(seconds=LEASE_SECONDS), lease_token=lease_token,
