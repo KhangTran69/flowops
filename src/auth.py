@@ -156,7 +156,7 @@ def _authenticate_jwt(token: str, values: dict[str, str]) -> Actor:
         )
     except AuthenticationError:
         raise
-    except (jwt.PyJWTError, StopIteration, TypeError, ValueError, OverflowError) as error:
+    except (jwt.PyJWTError, StopIteration, TypeError, ValueError, OverflowError, RecursionError) as error:
         raise AuthenticationError("Entra bearer token was rejected.") from error
 
     for name in ("exp", "iat", "nbf"):
