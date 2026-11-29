@@ -44,6 +44,36 @@ def _row(notification_id):
         session.close()
 
 
+@pytest.mark.parametrize("transition", ["takeover", "exhaustion"])
+def test_notification_claim_reload_cannot_adopt_new_owner(database, monkeypatch, transition):
+    monkeypatch.setenv("FLOWOPS_NOTIFICATION_MAX_ATTEMPTS", "1" if transition == "exhaustion" else "2")
+    notification_id = _insert()
+    at = db.utcnow()
+    with db.SessionLocal() as primary, db.SessionLocal() as other:
+        commit = primary.commit
+        replacement = []
+
+        def commit_and_interleave():
+            commit()
+            claimed = outbox.claim_delivery(other, "replacement", now=at + timedelta(seconds=2))
+            if transition == "takeover":
+                assert claimed is not None
+                replacement.append(claimed.lease_owner_token)
+            else:
+                assert claimed is None
+
+        monkeypatch.setattr(primary, "commit", commit_and_interleave)
+        assert outbox.claim_delivery(primary, "original", lease_seconds=1, now=at) is None
+    with db.SessionLocal() as check:
+        current = check.get(db.NotificationOutboxRecord, notification_id)
+        if transition == "takeover":
+            assert current.status == "pending" and current.attempts == 2
+            assert current.lease_owner_token == replacement[0]
+        else:
+            assert current.status == "failed" and current.attempts == 1
+            assert current.lease_owner_token is None
+
+
 def test_dispatcher_delivers_pending_row(database, monkeypatch):
     notification_id = _insert()
     calls = []
