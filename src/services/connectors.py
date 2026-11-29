@@ -43,6 +43,7 @@ Reliability invariants carried over from earlier milestones:
 import hashlib
 import ipaddress
 import json
+import math
 import os
 import re
 import socket
@@ -566,6 +567,20 @@ def validate_connector_config(
     host = _normalise_host(parsed.hostname)
     if host not in _allowed_connector_hosts(tenant_key, values):
         raise ValueError("Connector endpoint host is not approved for this tenant.")
+
+
+def read_connector_config(raw: str | None) -> dict[str, Any] | None:
+    """Decode a stored scalar config without trusting malformed legacy rows."""
+    try:
+        value = json.loads(raw or "{}")
+    except (TypeError, ValueError, RecursionError):
+        return None
+    if not isinstance(value, dict) or any(
+        not isinstance(item, (str, int, float, bool)) or (isinstance(item, float) and not math.isfinite(item))
+        for item in value.values()
+    ):
+        return None
+    return value
 
 
 def build_connector(
@@ -1134,14 +1149,14 @@ def _as_utc(value: datetime) -> datetime:
 def _safe_int(value: Any, default: int = 0) -> int:
     try:
         return int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
 
 
 def _poll_state(record: "db.ConnectorRecord") -> dict[str, Any]:
     try:
         state = json.loads(record.cursor_json or "{}")
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, RecursionError):
         state = {}
     if not isinstance(state, dict):
         state = {}
@@ -1154,15 +1169,13 @@ def _poll_state(record: "db.ConnectorRecord") -> dict[str, Any]:
 
 
 def _connector_base_interval(record: "db.ConnectorRecord") -> int:
-    try:
-        configured = json.loads(record.config_json or "{}").get("poll_interval")
-    except (TypeError, ValueError):
-        configured = None
+    config = read_connector_config(record.config_json)
+    configured = config.get("poll_interval") if config is not None else None
     if configured is None:
         return POLL_INTERVAL_SECONDS
     try:
         return max(MIN_CONNECTOR_POLL_SECONDS, int(configured))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return POLL_INTERVAL_SECONDS
 
 
@@ -1240,9 +1253,12 @@ def poll_all_connectors(
                         tenant = session.get(db.TenantRecord, record.tenant_key)
                         if tenant is None or not tenant.active:
                             raise ValueError("Connector tenant is missing or inactive.")
+                    config = read_connector_config(record.config_json)
+                    if config is None:
+                        raise ValueError("Stored connector configuration is invalid.")
                     connector = build_connector(
                         record.connector_type,
-                        json.loads(record.config_json or "{}"),
+                        config,
                         tenant_key=record.tenant_key,
                     )
                     state = _poll_state(record)

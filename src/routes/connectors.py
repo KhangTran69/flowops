@@ -10,6 +10,7 @@ before handing deliveries to the shared ingestion pipeline in
 from __future__ import annotations
 
 import json
+import math
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -118,7 +119,7 @@ def _connector_out(record: db.ConnectorRecord) -> ConnectorOut:
         name=record.name,
         connector_type=record.connector_type,
         tenant_key=record.tenant_key,
-        config=json.loads(record.config_json or "{}"),
+        config=connector_lib.read_connector_config(record.config_json) or {},
         enabled=record.enabled,
         kind=record.kind,
         last_polled_at=record.last_polled_at.isoformat() if record.last_polled_at else None,
@@ -157,7 +158,8 @@ def _validate_connector_config(
     if missing:
         raise HTTPException(422, f"Connector config missing required keys: {missing}")
     for value in config.values():
-        if not isinstance(value, (str, int, float, bool)) or len(str(value)) > 500:
+        if (not isinstance(value, (str, int, float, bool)) or len(str(value)) > 500
+                or (isinstance(value, float) and not math.isfinite(value))):
             raise HTTPException(422, "Connector config values must be short scalars.")
     try:
         connector_lib.validate_connector_config(
@@ -221,8 +223,22 @@ def create_connector(
         action="connector.created",
         status="success",
         detail=f"id={record.id} type={record.connector_type} by={actor.subject}",
+        actor_subject=actor.subject,
     )
     return _connector_out(record)
+
+
+def _locked_connector(session: Session, connector_id: int, actor: Actor) -> db.ConnectorRecord:
+    """Serialize operator changes against the poller's checkpoint transaction."""
+    query = select(db.ConnectorRecord).where(db.ConnectorRecord.id == connector_id)
+    tenant = _actor_tenant(actor)
+    if tenant:
+        query = query.where(db.ConnectorRecord.tenant_key == tenant)
+    record = session.execute(query.with_for_update().execution_options(populate_existing=True)).scalar_one_or_none()
+    if record is None:
+        raise HTTPException(404, "Connector not found.")
+    _require_connector_access(actor, record)
+    return record
 
 
 @router.put("/connectors/{connector_id}", response_model=ConnectorOut)
@@ -232,10 +248,7 @@ def update_connector(
     actor: Actor = Depends(_admin_actor),
     session: Session = Depends(db.get_session),
 ) -> ConnectorOut:
-    record = session.get(db.ConnectorRecord, connector_id)
-    if record is None:
-        raise HTTPException(404, "Connector not found.")
-    _require_connector_access(actor, record)
+    record = _locked_connector(session, connector_id, actor)
     actor_tenant = _actor_tenant(actor)
     if actor_tenant:
         if payload.tenant_key and payload.tenant_key != actor_tenant:
@@ -254,8 +267,46 @@ def update_connector(
     record.connector_type = payload.connector_type
     record.kind = cls.kind
     record.tenant_key = payload.tenant_key
-    record.config_json = json.dumps(payload.config, separators=(",", ":"))
+    # Reordering JSON keys or renaming the connector must not reset its cursor.
+    stored_config = connector_lib.read_connector_config(record.config_json)
+    new_config = json.dumps(payload.config, sort_keys=True, separators=(",", ":"))
+    config_changed = stored_config is None or json.dumps(stored_config, sort_keys=True, separators=(",", ":")) != new_config
+    resumed = payload.enabled and not record.enabled
+    if config_changed:
+        record.config_json = new_config
+        record.cursor_json = None
+        record.last_polled_at = None
+    elif resumed and record.kind == "polling":
+        state = connector_lib._poll_state(record)
+        state["failures"] = 0
+        record.cursor_json = json.dumps(state)
+        record.last_polled_at = None
     record.enabled = payload.enabled
+    session.flush()
+    db.log_execution(
+        session, run_id=str(record.id), action="connector.updated", status="success",
+        actor_subject=actor.subject,
+        detail=f"id={record.id} config_changed={config_changed} enabled={record.enabled}",
+    )
+    return _connector_out(record)
+
+
+@router.post("/connectors/{connector_id}/restart-scan", response_model=ConnectorOut)
+def restart_connector_scan(
+    connector_id: int,
+    actor: Actor = Depends(_admin_actor),
+    session: Session = Depends(db.get_session),
+) -> ConnectorOut:
+    """Reset a disabled polling connector's checkpoint without deleting events."""
+    record = _locked_connector(session, connector_id, actor)
+    if record.kind != "polling" or record.enabled:
+        raise HTTPException(409, "Disable the polling connector before restarting its scan.")
+    record.cursor_json = None
+    record.last_polled_at = None
+    db.log_execution(
+        session, run_id=str(record.id), action="connector.scan_restarted", status="success",
+        actor_subject=actor.subject, detail=f"id={record.id} type={record.connector_type}",
+    )
     session.flush()
     return _connector_out(record)
 
@@ -266,10 +317,11 @@ def delete_connector(
     actor: Actor = Depends(_admin_actor),
     session: Session = Depends(db.get_session),
 ) -> dict[str, bool]:
-    record = session.get(db.ConnectorRecord, connector_id)
-    if record is None:
-        raise HTTPException(404, "Connector not found.")
-    _require_connector_access(actor, record)
+    record = _locked_connector(session, connector_id, actor)
+    db.log_execution(
+        session, run_id=str(record.id), action="connector.deleted", status="success",
+        actor_subject=actor.subject, detail=f"id={record.id} type={record.connector_type}",
+    )
     session.delete(record)
     return {"deleted": True}
 
@@ -280,6 +332,26 @@ def poll_now(
 ) -> dict[str, int]:
     """Poll every enabled polling connector once, inline."""
     return {"ingested": connector_lib.poll_all_connectors(tenant_key=_actor_tenant(actor))}
+
+
+def _webhook_connector_record(
+    session: Session, connector_id: int, tenant_key: str | None, *, lock: bool = False
+) -> db.ConnectorRecord:
+    query = select(db.ConnectorRecord).where(
+        db.ConnectorRecord.id == connector_id,
+        db.ConnectorRecord.tenant_key == tenant_key,
+        db.ConnectorRecord.enabled.is_(True),
+    )
+    if lock:
+        query = query.with_for_update().execution_options(populate_existing=True)
+    record = session.execute(query).scalar_one_or_none()
+    if record is None:
+        raise HTTPException(404, "Connector not found.")
+
+    registered = connector_lib.CONNECTOR_REGISTRY.get(record.connector_type)
+    if registered is None or registered.kind != "webhook":
+        raise HTTPException(405, f"Connector '{record.name}' is polled, not pushed.")
+    return record
 
 
 @router.post("/connectors/{connector_id}/webhook", status_code=201)
@@ -296,31 +368,27 @@ async def connector_webhook(
     """
     import json as _json
 
-    record = session.get(db.ConnectorRecord, connector_id)
-    if record is None:
-        raise HTTPException(404, "Connector not found.")
-    if record.tenant_key != webhook_actor.tenant_key:
-        raise HTTPException(404, "Connector not found.")
-    if not record.enabled:
-        raise HTTPException(404, "Connector not found.")
-
-    # Delivery-mode check first (kind is stored on the record itself), so a
-    # polled connector answers 405 even when its secrets are unavailable.
-    registered = connector_lib.CONNECTOR_REGISTRY.get(record.connector_type)
-    if registered is None or registered.kind != "webhook":
-        raise HTTPException(405, f"Connector '{record.name}' is polled, not pushed.")
+    # Reject unavailable connectors before reading the body, without holding a
+    # row lock across a potentially slow upload.
+    _webhook_connector_record(session, connector_id, webhook_actor.tenant_key)
+    body = await _read_event_request_body(request)
+    # Re-read current configuration and enabled state; serialize verification
+    # and event ingestion with operator edits/deletion on PostgreSQL.
+    record = _webhook_connector_record(session, connector_id, webhook_actor.tenant_key, lock=True)
 
     try:
+        config = connector_lib.read_connector_config(record.config_json)
+        if config is None:
+            raise ValueError("Stored connector configuration is invalid.")
         connector = connector_lib.build_connector(
             record.connector_type,
-            json.loads(record.config_json),
+            config,
             tenant_key=record.tenant_key,
         )
     except ValueError as error:
         # Configured but secret env missing -> service unavailable, not a crash.
         raise HTTPException(503, str(error)) from error
 
-    body = await _read_event_request_body(request)
     verifier = getattr(connector, "verify_webhook", None)
     if verifier is not None and not verifier(request, body):
         raise HTTPException(401, "Webhook signature verification failed.")

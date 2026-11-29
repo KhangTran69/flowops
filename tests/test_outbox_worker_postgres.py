@@ -42,6 +42,36 @@ def _insert():
         session.close()
 
 
+@pytest.mark.parametrize("transition", ["takeover", "exhaustion"])
+def test_notification_claim_reload_cannot_adopt_new_owner(database, monkeypatch, transition):
+    monkeypatch.setenv("FLOWOPS_NOTIFICATION_MAX_ATTEMPTS", "1" if transition == "exhaustion" else "2")
+    notification_id = _insert()
+    at = db.utcnow()
+    with db.SessionLocal() as primary, db.SessionLocal() as other:
+        commit = primary.commit
+        replacement = []
+
+        def commit_and_interleave():
+            commit()
+            claimed = outbox.claim_delivery(other, "replacement", now=at + timedelta(seconds=2))
+            if transition == "takeover":
+                assert claimed is not None
+                replacement.append(claimed.lease_owner_token)
+            else:
+                assert claimed is None
+
+        monkeypatch.setattr(primary, "commit", commit_and_interleave)
+        assert outbox.claim_delivery(primary, "original", lease_seconds=1, now=at) is None
+    with db.SessionLocal() as check:
+        current = check.get(db.NotificationOutboxRecord, notification_id)
+        if transition == "takeover":
+            assert current.status == "pending" and current.attempts == 2
+            assert current.lease_owner_token == replacement[0]
+        else:
+            assert current.status == "failed" and current.attempts == 1
+            assert current.lease_owner_token is None
+
+
 def test_postgres_outbox_takeover_and_dispatcher(database, monkeypatch):
     notification_id = _insert()
     session = db.SessionLocal()
@@ -95,6 +125,60 @@ def test_postgres_abandoned_notification_attempts_are_bounded(database, monkeypa
         assert row.status == "failed" and row.attempts == 2
         assert row.lease_owner_token is None
         assert "reconcile external effects" in row.last_error
+
+
+def test_postgres_notification_claim_does_not_lock_unrelated_rows(database, monkeypatch):
+    first_id, second_id = _insert(), _insert()
+    at = db.utcnow()
+    with db.SessionLocal() as primary, db.SessionLocal() as competitor:
+        execute = primary.execute
+        competing = []
+
+        def interleave(*args, **kwargs):
+            result = execute(*args, **kwargs)
+            if not competing:
+                other = outbox.claim_delivery(competitor, "outbox-b", now=at)
+                assert other is not None, "claim locked an unrelated notification"
+                competing.append(other)
+            return result
+
+        monkeypatch.setattr(primary, "execute", interleave)
+        first = outbox.claim_delivery(primary, "outbox-a", now=at)
+        assert first is not None and first.id == first_id
+        second = competing[0]
+        assert second.id == second_id
+        assert first.lease_owner_token != second.lease_owner_token
+        assert first.attempts == second.attempts == 1
+        for session, row in ((primary, first), (competitor, second)):
+            assert outbox.finalize_delivery(
+                session, row.id, row.lease_owner_token or "",
+                success=True, attempt_delta=1, error=None, max_attempts=5, now=at,
+            ) == "delivered"
+            session.commit()
+    with db.SessionLocal() as check:
+        assert all(check.get(db.NotificationOutboxRecord, row_id).status == "delivered" for row_id in (first_id, second_id))
+        assert outbox.claim_delivery(check, now=at) is None
+
+
+def test_postgres_notification_claim_continues_after_exhausted_row(database, monkeypatch):
+    monkeypatch.setenv("FLOWOPS_NOTIFICATION_MAX_ATTEMPTS", "1")
+    exhausted_id, due_id = _insert(), _insert()
+    at = db.utcnow()
+    with db.SessionLocal() as session:
+        first = outbox.claim_delivery(session, now=at, lease_seconds=1, notification_id=exhausted_id)
+        assert first is not None and first.attempts == 1
+        # Both rows are due, but the abandoned one is first by ID.
+        recovered = outbox.claim_delivery(session, now=at + timedelta(seconds=1))
+        assert recovered is not None and recovered.id == due_id
+        dead = session.get(db.NotificationOutboxRecord, exhausted_id)
+        assert dead.status == "failed" and dead.attempts == 1
+        assert dead.lease_owner_token is None
+        assert recovered.attempts == 1
+        assert outbox.finalize_delivery(
+            session, due_id, recovered.lease_owner_token or "",
+            success=True, attempt_delta=1, error=None, max_attempts=1, now=at + timedelta(seconds=1),
+        ) == "delivered"
+        session.commit()
 
 @pytest.mark.parametrize("raw", ['{"value":NaN}', '{"value":1e999}', '{"deep":' + "[" * 140 + "0" + "]" * 140 + "}"])
 def test_corrupt_notification_does_not_block_following_delivery(database, monkeypatch, raw):

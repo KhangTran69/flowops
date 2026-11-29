@@ -76,3 +76,29 @@ reviewed connector instead.
 Provider contracts:
 https://developer.atlassian.com/cloud/jira/platform/rest/v3/api-group-issue-search/
 https://www.servicenow.com/docs/r/xanadu/platform-administration/table-administration-and-data-management/r_GlobalDefaultFields.html
+
+Configuration edits and deletion take the same connector row lock as polling
+in PostgreSQL. A config change clears the checkpoint and failure backoff;
+renaming or reordering JSON keys preserves the existing cursor. Re-enabling
+an unchanged disabled connector preserves the cursor but resets backoff so
+an operator can resume promptly. Disable/delete may wait for an in-flight
+page transaction; after disable commits, no new poll claims that connector.
+Previously committed events and their trigger effects are not retracted.
+Update and delete audit entries identify the actor without storing cursor
+contents or config values. Review existing rule effects before restarting.
+
+## Expired or unusable continuation token
+
+If a provider rejects a saved continuation token and normal retries cannot
+recover, first disable the affected polling connector and inspect its rule
+scope. With the authenticated administrator for that tenant, POST to
+`/connectors/{connector_id}/restart-scan`. This operation is rejected while
+the connector is enabled or if it is a webhook source. It locks the same
+row as polling and clears the saved checkpoint and retry state, leaving the
+connector disabled. It does not delete events, reset fingerprints or invoke
+any external action. After reviewing the provider query and possible trigger
+side effects, explicitly re-enable the connector using the existing API.
+The next poll starts at the first page. Replayed historical identities are
+deduplicated; previously unseen revisions may still trigger new actions.
+Do not assume a restarted scan recovers deleted or overwritten revisions.
+The audit records the administrator and connector ID, not the opaque token.

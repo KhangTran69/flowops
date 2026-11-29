@@ -117,3 +117,122 @@ def test_page_checkpoint_replays_after_partial_failure(database, monkeypatch):
     with db.SessionLocal() as session:
         assert json.loads(session.get(db.ConnectorRecord, record_id).cursor_json)["cursor"] is None
         assert len(session.execute(select(db.EventRecord)).scalars().all()) == 3
+
+
+def test_postgres_config_edit_waits_for_poll_and_resets_checkpoint(database, monkeypatch):
+    import json
+    from datetime import datetime, timezone
+    from threading import Event
+
+    from fastapi.testclient import TestClient
+
+    from src import api
+    from src.auth import Actor
+    from src.deps import _actor_from_header
+
+    monkeypatch.setenv("FLOWOPS_CONNECTOR_ALLOWED_HOSTS_JSON", '{"*":["j.example"]}')
+    config = {"base_url": "https://j.example", "email": "b@x",
+              "api_token_env": "FLOWOPS_CONNECTOR_JIRA_API_TOKEN", "jql": "project=OLD"}
+    with db.SessionLocal() as session:
+        record = db.ConnectorRecord(name="Paged", connector_type="jira", kind="polling",
+                                    enabled=True, config_json=json.dumps(config))
+        session.add(record)
+        session.commit()
+        connector_id = record.id
+    entered, release, editing = Event(), Event(), Event()
+    calls = []
+
+    class Paged:
+        def fetch_page(self, session, cursor):
+            calls.append(cursor)
+            entered.set()
+            assert release.wait(timeout=10)
+            return [connectors.NormalizedEvent("jira", "issue_updated", "existing", {})], "next"
+
+    monkeypatch.setattr(connectors, "build_connector", lambda *a, **kw: Paged())
+    actor = Actor("connector-admin", ("automation.admin",), source="bearer")
+    api.app.dependency_overrides[_actor_from_header] = lambda: actor
+    try:
+        with TestClient(api.app) as client, ThreadPoolExecutor(max_workers=2) as pool:
+            def edit():
+                editing.set()
+                return client.put(f"/connectors/{connector_id}", json={
+                    "name": "Paged", "connector_type": "jira",
+                    "config": {**config, "jql": "project=NEW"}, "enabled": False,
+                })
+
+            poll = pool.submit(connectors.poll_all_connectors, datetime.now(timezone.utc))
+            try:
+                assert entered.wait(timeout=10)
+                change = pool.submit(edit)
+                assert editing.wait(timeout=10)
+            finally:
+                release.set()
+            assert poll.result(timeout=20) == 1
+            response = change.result(timeout=20)
+            assert response.status_code == 200, response.text
+        with db.SessionLocal() as session:
+            record = session.get(db.ConnectorRecord, connector_id)
+            assert record.enabled is False
+            assert record.cursor_json is None and record.last_polled_at is None
+            assert json.loads(record.config_json)["jql"] == "project=NEW"
+            assert len(session.execute(select(db.EventRecord)).scalars().all()) == 1
+        assert connectors.poll_all_connectors(only_due=False) == 0
+        assert calls == [None]
+    finally:
+        api.app.dependency_overrides.pop(_actor_from_header, None)
+
+
+@pytest.mark.parametrize("operator_change", ["disable", "delete"])
+def test_postgres_webhook_rechecks_connector_after_body(database, monkeypatch, operator_change):
+    from fastapi.testclient import TestClient
+
+    from src import api
+    from src.auth import Actor
+    from src.deps import _event_webhook_actor
+    from src.routes import connectors as connector_routes
+
+    with db.SessionLocal() as session:
+        record = db.ConnectorRecord(
+            name="Pushed", connector_type="generic", kind="webhook", enabled=True, config_json="{}",
+        )
+        session.add(record)
+        session.commit()
+        connector_id = record.id
+
+    read_body = connector_routes._read_event_request_body
+
+    async def read_after_operator_change(request):
+        body = await read_body(request)
+        # Commit an independent operator transaction after ingress preflight,
+        # before verification or event insertion. A premature row lock would
+        # block this update; the timeout makes that regression bounded.
+        with db.SessionLocal() as operator:
+            from sqlalchemy import text
+
+            operator.execute(text("SET LOCAL lock_timeout = '2s'"))
+            current = operator.get(db.ConnectorRecord, connector_id)
+            assert current is not None
+            if operator_change == "delete":
+                operator.delete(current)
+            else:
+                current.enabled = False
+            operator.commit()
+        return body
+
+    monkeypatch.setattr(connector_routes, "_read_event_request_body", read_after_operator_change)
+    monkeypatch.setitem(api.app.dependency_overrides, _event_webhook_actor,
+                        lambda: Actor("test-webhook", ("automation.operator",), source="webhook"))
+    with TestClient(api.app) as client:
+        response = client.post(
+            f"/connectors/{connector_id}/webhook",
+            json={"events": [{"type": "alert", "id": "late-delivery", "payload": {}}]},
+        )
+        assert response.status_code == 404, response.text
+    with db.SessionLocal() as check:
+        assert check.execute(select(db.EventRecord)).scalars().all() == []
+        current = check.get(db.ConnectorRecord, connector_id)
+        if operator_change == "delete":
+            assert current is None
+        else:
+            assert current is not None and current.enabled is False

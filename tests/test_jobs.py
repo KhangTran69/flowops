@@ -45,6 +45,41 @@ def _create_onboarding_item(client):
     return body["id"], item["id"]
 
 
+@pytest.mark.parametrize("transition", ["takeover", "cancel"])
+def test_job_claim_reload_cannot_adopt_new_owner(client, monkeypatch, transition):
+    with db.SessionLocal() as seed:
+        job = jobs.enqueue_job(seed, job_type=jobs.JOB_TRIGGER_EXECUTE, payload={})
+        seed.commit()
+        job_id = job.id
+    at = db.utcnow()
+    with db.SessionLocal() as primary, db.SessionLocal() as other:
+        commit = primary.commit
+        replacement = []
+
+        def commit_and_interleave():
+            commit()
+            if transition == "takeover":
+                claimed = jobs.claim_job(other, "replacement", now=at + timedelta(seconds=2))
+                assert claimed is not None
+                replacement.append(claimed.lease_owner_token)
+            else:
+                current = other.get(db.WorkflowJobRecord, job_id)
+                current.status = "cancelled"
+                current.lease_owner_token = None
+                current.lease_expires_at = None
+                other.commit()
+
+        monkeypatch.setattr(primary, "commit", commit_and_interleave)
+        assert jobs.claim_job(primary, "original", lease_seconds=1, now=at) is None
+    with db.SessionLocal() as check:
+        current = check.get(db.WorkflowJobRecord, job_id)
+        if transition == "takeover":
+            assert current.status == "running" and current.attempts == 2
+            assert current.lease_owner_token == replacement[0]
+        else:
+            assert current.status == "cancelled" and current.attempts == 1
+
+
 def test_enqueue_and_worker_completes_onboarding_item(client, monkeypatch):
     request_id, item_id = _create_onboarding_item(client)
     adapter = FakeAdapter()
@@ -474,3 +509,26 @@ def test_exhausted_corrupt_job_is_reaped_without_rollback_loop(client, raw):
     assert worker.run_once() is None
     with db.SessionLocal() as session:
         assert session.query(db.ExecutionLogRecord).filter_by(action="workflow.job.exhausted").count() == 1
+
+@pytest.mark.parametrize("raw", ["[]", "{", '{"value":1e999}', '{"deep":' + "[" * 140 + "0" + "]" * 140 + "}"])
+def test_operator_job_views_remain_available_for_corrupt_records(client, raw):
+    with db.SessionLocal() as session:
+        broken = jobs.enqueue_job(session, job_type=jobs.JOB_ONBOARDING_ITEM, payload={})
+        broken.payload_json = raw
+        broken.result_json = raw
+        broken.status = "failed"
+        broken.last_error = "Stored payload requires reconciliation"
+        healthy = jobs.enqueue_job(session, job_type=jobs.JOB_ONBOARDING_ITEM, payload={"item_id": 1})
+        healthy.result_json = '{"completed":true}'
+        ids = broken.id, healthy.id
+        session.commit()
+    listing = client.get("/workflow-jobs")
+    assert listing.status_code == 200, listing.text
+    records = {entry["id"]: entry for entry in listing.json()}
+    assert records[ids[0]]["payload"] is None and records[ids[0]]["result"] is None
+    assert records[ids[1]]["payload"] == {"item_id": 1}
+    assert records[ids[1]]["result"] == {"completed": True}
+    detail = client.get(f"/workflow-jobs/{ids[0]}")
+    assert detail.status_code == 200
+    assert detail.json()["status"] == "failed"
+    assert detail.json()["last_error"] == "Stored payload requires reconciliation"

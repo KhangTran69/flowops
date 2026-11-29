@@ -131,3 +131,17 @@ The workforce tenant rollout keeps these guarantees:
 - Audits for a global operator's changes to tenant-owned records are attributed to the affected record's tenant, so that tenant's audit view includes the action; truly global actions remain global.
 
 Regression tests cover the simulated worker, global and tenant-scoped views, audit attribution, migration conflict reporting, and tenant-aware error recording. Live n8n execution remains unverified.
+
+### Callback-first recovery
+
+An authenticated, tenant-matched outcome now finalizes delivery as reported
+by the provider and clears the active worker lease in the same transaction
+as the workflow outcome. A stale HTTP timeout or failed delivery commit
+cannot requeue an already recorded outcome. The worker reconciles legacy
+pending rows with terminal outcomes instead of dispatching them again.
+A failed workflow remains manually retryable under the existing rules.
+A callback is a provider report, not independent verification of the external
+effect. If neither callback nor delivery commit is recorded, reconcile the
+provider before retrying; at-least-once delivery remains the contract.
+PostgreSQL tests inject an HTTP timeout after callback and a delivery-finalize
+OperationalError; these are controlled faults, not a real database outage.

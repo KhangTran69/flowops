@@ -7,6 +7,7 @@ overwrite a takeover or double-finalize the row.
 
 import os
 import uuid
+from collections.abc import Iterator
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -44,6 +45,7 @@ def claim_delivery(
     """Claim one due pending delivery for this dispatcher."""
     if lease_seconds <= 0:
         raise ValueError("Notification lease must be positive.")
+    use_wall_clock = now is None
     now = now or db.utcnow()
     token = uuid.uuid4().hex
     table = db.NotificationOutboxRecord
@@ -51,10 +53,21 @@ def claim_delivery(
     query = select(table.id).where(condition).order_by(table.next_attempt_at, table.id).limit(10)
     if notification_id is not None:
         query = query.where(table.id == notification_id)
-    if session.get_bind().dialect.name == "postgresql":
-        query = query.with_for_update(skip_locked=True)
-    candidates = session.execute(query).scalars().all()
-    for notification_id in candidates:
+    def candidates() -> Iterator[int]:
+        if session.get_bind().dialect.name != "postgresql":
+            yield from session.execute(query).scalars().all()
+            return
+        # Lock only the row being processed. If it is an abandoned delivery
+        # that must be dead-lettered, select the next row after terminalizing
+        # it, up to the existing per-call candidate budget.
+        locked_query = query.limit(1).with_for_update(skip_locked=True)
+        for _ in range(10):
+            candidate = session.execute(locked_query).scalar_one_or_none()
+            if candidate is None:
+                return
+            yield candidate
+
+    for notification_id in candidates():
         # A claim consumes one attempt before any external request. A crash
         # after sending is ambiguous; stop after the budget, rather than
         # silently delivering forever. Explicit requeue clears the lease
@@ -89,7 +102,13 @@ def claim_delivery(
         if result.rowcount == 1:  # type: ignore[attr-defined]  # rowcount is CursorResult-only at runtime
             session.commit()
             session.expire_all()
-            return session.get(table, notification_id)
+            # The commit releases the row lock. Never return a replacement
+            # owner's token if takeover or terminalization won before reload.
+            checked_at = db.utcnow() if use_wall_clock else now
+            return session.execute(select(table).where(
+                table.id == notification_id, table.status == "pending",
+                table.lease_owner_token == token, table.lease_expires_at > checked_at,
+            )).scalar_one_or_none()
     session.commit()
     return None
 

@@ -35,6 +35,41 @@ def client():
         db.Base.metadata.drop_all(bind=db.engine)
 
 
+@pytest.mark.parametrize("transition", ["takeover", "cancel"])
+def test_job_claim_reload_cannot_adopt_new_owner(client, monkeypatch, transition):
+    with db.SessionLocal() as seed:
+        job = jobs.enqueue_job(seed, job_type=jobs.JOB_TRIGGER_EXECUTE, payload={})
+        seed.commit()
+        job_id = job.id
+    at = db.utcnow()
+    with db.SessionLocal() as primary, db.SessionLocal() as other:
+        commit = primary.commit
+        replacement = []
+
+        def commit_and_interleave():
+            commit()
+            if transition == "takeover":
+                claimed = jobs.claim_job(other, "replacement", now=at + timedelta(seconds=2))
+                assert claimed is not None
+                replacement.append(claimed.lease_owner_token)
+            else:
+                current = other.get(db.WorkflowJobRecord, job_id)
+                current.status = "cancelled"
+                current.lease_owner_token = None
+                current.lease_expires_at = None
+                other.commit()
+
+        monkeypatch.setattr(primary, "commit", commit_and_interleave)
+        assert jobs.claim_job(primary, "original", lease_seconds=1, now=at) is None
+    with db.SessionLocal() as check:
+        current = check.get(db.WorkflowJobRecord, job_id)
+        if transition == "takeover":
+            assert current.status == "running" and current.attempts == 2
+            assert current.lease_owner_token == replacement[0]
+        else:
+            assert current.status == "cancelled" and current.attempts == 1
+
+
 def test_postgres_claim_takeover_and_completion_fence(client):
     session = db.SessionLocal()
     try:
@@ -123,6 +158,43 @@ def test_postgres_exhausted_abandoned_claim_is_terminalized_without_another_atte
         session.commit()
         assert jobs.reap_exhausted_job(session, now=expired) is None
 
+
+def test_postgres_claim_does_not_lock_unrelated_due_jobs(client, monkeypatch):
+    # Interleave two real database sessions immediately after the first claim
+    # query, before its owner updates or commits. No thread scheduling or sleep.
+    with db.SessionLocal() as seed:
+        ids = [jobs.enqueue_job(seed, job_type=jobs.JOB_TRIGGER_EXECUTE, payload={}).id for _ in range(2)]
+        seed.commit()
+    at = db.utcnow() + timedelta(seconds=1)
+    with db.SessionLocal() as primary, db.SessionLocal() as competitor:
+        execute = primary.execute
+        competing = []
+
+        def execute_with_competitor(*args, **kwargs):
+            result = execute(*args, **kwargs)
+            if not competing:
+                other = jobs.claim_job(competitor, "worker-b", now=at)
+                assert other is not None, "claim locked a job it would not own"
+                competing.append(other)
+            return result
+
+        monkeypatch.setattr(primary, "execute", execute_with_competitor)
+        first = jobs.claim_job(primary, "worker-a", now=at)
+        assert first is not None and first.id == ids[0]
+        assert len(competing) == 1 and competing[0].id == ids[1]
+        second = competing[0]
+        assert first.attempts == second.attempts == 1
+        assert first.lease_owner_token != second.lease_owner_token
+        assert jobs.complete_job(primary, first.id, first.lease_owner_token, now=at)
+        primary.commit()
+        assert jobs.complete_job(competitor, second.id, second.lease_owner_token, now=at)
+        competitor.commit()
+    with db.SessionLocal() as check:
+        for job_id in ids:
+            row = check.get(db.WorkflowJobRecord, job_id)
+            assert row.status == "succeeded" and row.attempts == 1
+        assert jobs.claim_job(check, "worker-c", now=at) is None
+
 @pytest.mark.parametrize("raw", ["[]", "{", '{"value":1e999}', '{"deep":' + "[" * 140 + "0" + "]" * 140 + "}"])
 def test_invalid_stored_job_payload_is_terminal_and_next_job_runs(client, monkeypatch, raw):
     from src import worker
@@ -168,3 +240,26 @@ def test_exhausted_corrupt_job_is_reaped_without_rollback_loop(client, raw):
     assert worker.run_once() is None
     with db.SessionLocal() as session:
         assert session.query(db.ExecutionLogRecord).filter_by(action="workflow.job.exhausted").count() == 1
+
+@pytest.mark.parametrize("raw", ["[]", "{", '{"value":1e999}', '{"deep":' + "[" * 140 + "0" + "]" * 140 + "}"])
+def test_operator_job_views_remain_available_for_corrupt_records(client, raw):
+    with db.SessionLocal() as session:
+        broken = jobs.enqueue_job(session, job_type=jobs.JOB_ONBOARDING_ITEM, payload={})
+        broken.payload_json = raw
+        broken.result_json = raw
+        broken.status = "failed"
+        broken.last_error = "Stored payload requires reconciliation"
+        healthy = jobs.enqueue_job(session, job_type=jobs.JOB_ONBOARDING_ITEM, payload={"item_id": 1})
+        healthy.result_json = '{"completed":true}'
+        ids = broken.id, healthy.id
+        session.commit()
+    listing = client.get("/workflow-jobs")
+    assert listing.status_code == 200, listing.text
+    records = {entry["id"]: entry for entry in listing.json()}
+    assert records[ids[0]]["payload"] is None and records[ids[0]]["result"] is None
+    assert records[ids[1]]["payload"] == {"item_id": 1}
+    assert records[ids[1]]["result"] == {"completed": True}
+    detail = client.get(f"/workflow-jobs/{ids[0]}")
+    assert detail.status_code == 200
+    assert detail.json()["status"] == "failed"
+    assert detail.json()["last_error"] == "Stored payload requires reconciliation"
