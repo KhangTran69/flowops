@@ -181,3 +181,58 @@ def test_postgres_config_edit_waits_for_poll_and_resets_checkpoint(database, mon
         assert calls == [None]
     finally:
         api.app.dependency_overrides.pop(_actor_from_header, None)
+
+
+@pytest.mark.parametrize("operator_change", ["disable", "delete"])
+def test_postgres_webhook_rechecks_connector_after_body(database, monkeypatch, operator_change):
+    from fastapi.testclient import TestClient
+
+    from src import api
+    from src.auth import Actor
+    from src.deps import _event_webhook_actor
+    from src.routes import connectors as connector_routes
+
+    with db.SessionLocal() as session:
+        record = db.ConnectorRecord(
+            name="Pushed", connector_type="generic", kind="webhook", enabled=True, config_json="{}",
+        )
+        session.add(record)
+        session.commit()
+        connector_id = record.id
+
+    read_body = connector_routes._read_event_request_body
+
+    async def read_after_operator_change(request):
+        body = await read_body(request)
+        # Commit an independent operator transaction after ingress preflight,
+        # before verification or event insertion. A premature row lock would
+        # block this update; the timeout makes that regression bounded.
+        with db.SessionLocal() as operator:
+            from sqlalchemy import text
+
+            operator.execute(text("SET LOCAL lock_timeout = '2s'"))
+            current = operator.get(db.ConnectorRecord, connector_id)
+            assert current is not None
+            if operator_change == "delete":
+                operator.delete(current)
+            else:
+                current.enabled = False
+            operator.commit()
+        return body
+
+    monkeypatch.setattr(connector_routes, "_read_event_request_body", read_after_operator_change)
+    monkeypatch.setitem(api.app.dependency_overrides, _event_webhook_actor,
+                        lambda: Actor("test-webhook", ("automation.operator",), source="webhook"))
+    with TestClient(api.app) as client:
+        response = client.post(
+            f"/connectors/{connector_id}/webhook",
+            json={"events": [{"type": "alert", "id": "late-delivery", "payload": {}}]},
+        )
+        assert response.status_code == 404, response.text
+    with db.SessionLocal() as check:
+        assert check.execute(select(db.EventRecord)).scalars().all() == []
+        current = check.get(db.ConnectorRecord, connector_id)
+        if operator_change == "delete":
+            assert current is None
+        else:
+            assert current is not None and current.enabled is False
