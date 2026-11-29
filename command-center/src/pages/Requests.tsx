@@ -63,7 +63,7 @@ export default function Requests() {
     </DataState>
     <Confirm open={open} onOpenChange={setOpen} title="Create workflow request" confirmLabel="Create" busy={busy} onConfirm={create}>
       <div className="space-y-3">
-        <label><span className="label">Type</span><select className="input" value={form.request_type} onChange={(e) => setForm({ ...form, request_type: e.target.value === 'offboarding' ? 'offboarding' : 'onboarding' })}><option value="onboarding">Onboarding</option><option value="offboarding">Offboarding</option></select></label>
+        <label><span id="workflow-request-type-label" className="label">Type</span><select aria-labelledby="workflow-request-type-label" className="input" value={form.request_type} onChange={(e) => setForm({ ...form, request_type: e.target.value === 'offboarding' ? 'offboarding' : 'onboarding' })}><option value="onboarding">Onboarding</option><option value="offboarding">Offboarding</option></select></label>
         {requestFields.map(([k, label, type]) => <label key={k}><span className="label">{label}</span><input className="input" type={type} value={form[k]} required min={type === 'number' ? 1 : undefined} max={type === 'number' ? 2147483647 : undefined} onChange={(e) => setForm({ ...form, [k]: e.target.value })} /></label>)}
         {formError && <p ref={errorSummary} tabIndex={-1} role="alert" className="break-words text-sm">{formError}</p>}
       </div>
