@@ -126,3 +126,8 @@ The OpenAPI snapshot includes the intentional connector restart endpoint;
 CI must independently verify the generated snapshot. Production identity,
 provider sandboxes, staging, manual WCAG and Vercel project root verification
 remain required. No external deployment was authorized.
+
+#96 follow-up d74f792a722119d8c472d2cc8c9a3a3f9a1bc0e7 distinguishes cancellation-first from
+callback-first transaction order: a committed provider report remains
+DELIVERED even when the parent request is subsequently cancelled. The
+first run reproduced the prior assertion mismatch; the new head needs CI.
