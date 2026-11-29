@@ -137,8 +137,9 @@ def test_scheduler_pass_visits_waiting_runs_once_and_reaches_other_sources(clien
 
 
 def test_postgres_scheduler_skips_locked_run_and_visits_peer(client, monkeypatch):
-    from src.services import connectors
     from sqlalchemy import text
+
+    from src.services import connectors
 
     ids = []
     for _ in range(2):
