@@ -25,11 +25,11 @@ from src.onboarding import (
     STATUS_SKIPPED,
     StepState,
     StepTransition,
+    WorkflowGraphError,
     is_step_ready,
     resolve_blocked_steps,
     unmet_prerequisites,
     validate_graph,
-    WorkflowGraphError,
 )
 
 
