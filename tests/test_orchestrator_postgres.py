@@ -160,3 +160,50 @@ def test_postgres_scheduler_skips_locked_run_and_visits_peer(client, monkeypatch
         assert [row.id for row in scheduler.tick_all()] == [ids[1]]
         owner.rollback()
     assert [row.id for row in scheduler.tick_all()] == ids
+
+@pytest.mark.parametrize("scenario", ["malformed", "mismatched", "abandoned"])
+def test_scheduled_corrupt_job_recovers_its_own_ledger(client, monkeypatch, scenario):
+    from src import jobs, worker
+
+    def create_run():
+        created = client.post("/onboarding-requests", json={
+            "request_type": "onboarding", "employee_name": "Recovery fixture",
+            "employee_email": "recover@example.test", "department": "IT",
+            "requester_id": 7, "template": "onboarding-dag",
+        })
+        assert created.status_code == 201
+        return client.post(f"/onboarding-requests/{created.json()['id']}/run").json()
+
+    first, peer = create_run(), create_run()
+    with db.SessionLocal() as session:
+        step = session.query(db.WorkflowStepRunRecord).filter_by(run_id=first["id"]).one()
+        other_step = session.query(db.WorkflowStepRunRecord).filter_by(run_id=peer["id"]).one()
+        job = session.get(db.WorkflowJobRecord, step.job_id)
+        other = session.get(db.WorkflowJobRecord, other_step.job_id)
+        job_id, step_id, item_id, peer_job_id = job.id, step.id, step.checklist_item_id, other.id
+        job.payload_json = other.payload_json if scenario == "mismatched" else "[]"
+        if scenario == "abandoned":
+            job.max_attempts = 1
+        session.commit()
+        if scenario == "abandoned":
+            claimed = jobs.claim_job(session, lease_seconds=1)
+            assert claimed is not None and claimed.id == job_id
+            claimed.lease_expires_at = db.utcnow() - timedelta(seconds=1)
+            session.commit()
+
+    class NeverAdapter:
+        def execute(self, *args, **kwargs):
+            pytest.fail("corrupt scheduled job dispatched an action")
+
+    monkeypatch.setattr(worker, "ACTION_ADAPTER", NeverAdapter())
+    processed = worker.run_once()
+    assert processed is not None and processed.id == job_id and processed.status == "failed"
+    with db.SessionLocal() as session:
+        assert session.get(db.WorkflowStepRunRecord, step_id).status == "failed"
+        assert session.get(db.ChecklistItemRecord, item_id).status == "failed"
+        assert session.get(db.WorkflowRunRecord, first["id"]).status == "failed"
+        assert session.get(db.WorkflowJobRecord, peer_job_id).status == "queued"
+        assert session.get(db.WorkflowRunRecord, peer["id"]).status == "running"
+        assert session.query(db.WorkflowEventRecord).filter_by(
+            run_id=first["id"], event_type="workflow.step.failed"
+        ).count() == 1

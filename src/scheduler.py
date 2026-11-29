@@ -364,6 +364,19 @@ def advance_from_job(
             or step_run.job_id != job.id or step_run.status not in ACTIVE_STEP_STATUSES
             or run.status in {"cancelled", "completed", "failed"}):
         return None
+    return _advance_step(session, run, step_run, success=success, output=output, error=error, now=now)
+
+
+def _advance_step(
+    session: Session,
+    run: db.WorkflowRunRecord,
+    step_run: db.WorkflowStepRunRecord,
+    *,
+    success: bool,
+    output: dict[str, Any] | None = None,
+    error: str | None = None,
+    now: datetime | None = None,
+) -> db.WorkflowRunRecord | None:
     at = _now(now)
     step_run.status = "succeeded" if success else "failed"
     step_run.completed_at = at
@@ -377,7 +390,7 @@ def advance_from_job(
         session,
         run.id,
         "workflow.step.succeeded" if success else "workflow.step.failed",
-        {"item_id": payload.get("item_id"), "step_run_id": step_run.id},
+        {"item_id": step_run.checklist_item_id, "step_run_id": step_run.id},
         step_run.id,
     )
     _log(
@@ -389,6 +402,57 @@ def advance_from_job(
     )
     session.flush()
     return tick(session, run.id, now=at, worker_id="event", commit=False)
+
+
+def _linked_steps(session: Session, job_id: int) -> list[db.WorkflowStepRunRecord]:
+    return list(session.execute(
+        select(db.WorkflowStepRunRecord).where(db.WorkflowStepRunRecord.job_id == job_id).limit(2)
+    ).scalars())
+
+
+def scheduled_payload_matches(
+    session: Session, job: db.WorkflowJobRecord, payload: dict[str, Any]
+) -> bool:
+    """Do not dispatch a scheduled job using identifiers from another run."""
+    links = _linked_steps(session, job.id)
+    if not links:
+        # Direct (non-orchestrated) jobs legitimately lack a step ledger.
+        return "run_id" not in payload and "step_run_id" not in payload
+    if len(links) != 1:
+        return False
+    step = links[0]
+    run = session.get(db.WorkflowRunRecord, step.run_id)
+    return run is not None and all(
+        payloads.record_id(payload.get(key)) == expected
+        for key, expected in (
+            ("run_id", step.run_id), ("step_run_id", step.id),
+            ("request_id", run.request_id), ("item_id", step.checklist_item_id),
+        )
+    )
+
+
+def reconcile_failed_step(session: Session, job: db.WorkflowJobRecord, error: str) -> bool:
+    """Recover a failed scheduled job from its durable step link, not its JSON.
+
+    Return True when a ledger link exists (including ambiguous links), so the
+    caller never falls back to potentially corrupted payload identifiers.
+    """
+    links = _linked_steps(session, job.id)
+    if not links:
+        return False
+    if len(links) != 1:
+        return True
+    step = links[0]
+    run = session.get(db.WorkflowRunRecord, step.run_id)
+    if run is None or run.status in TERMINAL_RUN_STATUSES or step.status not in ACTIVE_STEP_STATUSES:
+        return True
+    item = session.get(db.ChecklistItemRecord, step.checklist_item_id)
+    if item is not None and item.request_id == run.request_id and item.status not in {
+        "completed", "skipped", "cancelled", "rejected", "cascade_blocked",
+    }:
+        item.status = "failed"
+    _advance_step(session, run, step, success=False, error=error)
+    return True
 
 
 def _locked_run(session: Session, run_id: int) -> db.WorkflowRunRecord | None:

@@ -456,9 +456,13 @@ def _execute_job(
     job_id = job.id
     owner_token = job.lease_owner_token or ""
     payload = payloads.decode_object(job.payload_json)
-    if payload is None:
+    if payload is None or (
+        job.job_type == JOB_ONBOARDING_ITEM and not scheduler.scheduled_payload_matches(session, job, payload)
+    ):
         status = jobs.fail_job(session, job_id, owner_token, "Invalid job payload.", retryable=False)
         if status == "failed":
+            if job.job_type == JOB_ONBOARDING_ITEM:
+                scheduler.reconcile_failed_step(session, job, "Invalid job payload.")
             db.log_execution(session, run_id=_new_run_id(), action="workflow.job.invalid_payload",
                              status="failure", duration_ms=0, detail=f"job #{job_id}; reconciliation required",
                              actor_subject="workflow-worker")
@@ -536,6 +540,7 @@ def _execute_job(
             retryable=False,
         )
         if status == "failed":
+            scheduler.reconcile_failed_step(session, job, str(error))
             _notify_worker_failure(session, job, payload, str(error))
         session.commit()
         return status or "fenced"
@@ -554,10 +559,8 @@ def _execute_job(
             retryable=getattr(error, "retryable", True) is not False,
         )
         if status == "failed":
-            _cascade_terminal_failure(session, payload)
-            scheduler.advance_from_job(
-                session, reloaded, success=False, error=str(error)
-            )
+            if not scheduler.reconcile_failed_step(session, reloaded, str(error)):
+                _cascade_terminal_failure(session, payload)
             _notify_worker_failure(session, reloaded, payload, str(error))
         session.commit()
         return status or "fenced"
@@ -576,9 +579,10 @@ def run_once(
         exhausted = jobs.reap_exhausted_job(session)
         if exhausted is not None:
             payload = payloads.decode_object(exhausted.payload_json)
-            if payload is not None and exhausted.job_type == JOB_ONBOARDING_ITEM:
-                _cascade_terminal_failure(session, payload)
-                scheduler.advance_from_job(session, exhausted, success=False, error=jobs.EXHAUSTED_LEASE_ERROR)
+            if exhausted.job_type == JOB_ONBOARDING_ITEM:
+                linked = scheduler.reconcile_failed_step(session, exhausted, jobs.EXHAUSTED_LEASE_ERROR)
+                if not linked and payload is not None:
+                    _cascade_terminal_failure(session, payload)
             elif payload is not None and exhausted.job_type == JOB_TRIGGER_EXECUTE:
                 delivery_id = payloads.record_id(payload.get("delivery_id"))
                 delivery = session.get(db.TriggerDeliveryRecord, delivery_id) if delivery_id is not None else None
