@@ -212,3 +212,24 @@ def test_invalid_notification_payload_is_dead_lettered(database, monkeypatch):
     monkeypatch.setattr(outbox_worker, "deliver_webhook", lambda *args, **kwargs: pytest.fail("invalid payload sent"))
     processed = outbox_worker.run_once()
     assert processed is not None and processed.status == "failed" and processed.attempts == 1
+
+@pytest.mark.parametrize("raw", ['{"value":NaN}', '{"value":1e999}', '{"deep":' + "[" * 140 + "0" + "]" * 140 + "}"])
+def test_corrupt_notification_does_not_block_following_delivery(database, monkeypatch, raw):
+    bad_id, good_id = _insert(), _insert()
+    with db.SessionLocal() as session:
+        session.get(db.NotificationOutboxRecord, bad_id).payload_json = raw
+        session.commit()
+    deliveries = []
+
+    def send(url, payload, **kwargs):
+        deliveries.append(payload)
+        return DeliveryResult(success=True, attempts=1, last_error=None)
+
+    monkeypatch.setattr(outbox_worker, "deliver_webhook", send)
+    failed = outbox_worker.run_once()
+    assert failed is not None and failed.id == bad_id
+    assert failed.status == "failed" and failed.attempts == 1
+    assert failed.lease_owner_token is None and deliveries == []
+    delivered = outbox_worker.run_once()
+    assert delivered is not None and delivered.id == good_id and delivered.status == "delivered"
+    assert deliveries == [{"event": "ticket.created"}]

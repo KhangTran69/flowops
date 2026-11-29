@@ -24,7 +24,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
-from src import db, definitions, jobs, scheduler, triggers, workflow
+from src import db, definitions, jobs, payloads, scheduler, triggers, workflow
 from src.actions import (
     ActionAdapter,
     ActionResult,
@@ -252,23 +252,23 @@ class _PermanentJobError(Exception):
 
 def _cascade_terminal_failure(session: Session, payload: dict[str, Any]) -> None:
     """Mark a terminally failed item and cascade its dependents."""
-    item_id = payload.get("item_id")
-    request_id = payload.get("request_id")
+    item_id = payloads.record_id(payload.get("item_id"))
+    request_id = payloads.record_id(payload.get("request_id"))
     if item_id is None or request_id is None:
         return
-    item = session.get(db.ChecklistItemRecord, int(item_id))
-    if item is None or item.request_id != int(request_id) or item.status in {"completed", "skipped", "cancelled"}:
+    item = session.get(db.ChecklistItemRecord, item_id)
+    if item is None or item.request_id != request_id or item.status in {"completed", "skipped", "cancelled"}:
         return
     item.status = "failed"
     items = session.execute(
         select(db.ChecklistItemRecord).where(
-            db.ChecklistItemRecord.request_id == int(request_id)
+            db.ChecklistItemRecord.request_id == request_id
         )
     ).scalars().all()
     workflow.apply_graph_transitions(
         session,
         items,
-        request_id=int(request_id),
+        request_id=request_id,
         actor_subject="workflow-worker",
         reason="terminal job failure",
     )
@@ -455,12 +455,13 @@ def _execute_job(
     # may observe a different worker's lease and must never adopt it.
     job_id = job.id
     owner_token = job.lease_owner_token or ""
-    try:
-        payload = json.loads(job.payload_json)
-        if not isinstance(payload, dict):
-            raise ValueError("Job payload is not an object.")
-    except (TypeError, ValueError):
+    payload = payloads.decode_object(job.payload_json)
+    if payload is None:
         status = jobs.fail_job(session, job_id, owner_token, "Invalid job payload.", retryable=False)
+        if status == "failed":
+            db.log_execution(session, run_id=_new_run_id(), action="workflow.job.invalid_payload",
+                             status="failure", duration_ms=0, detail=f"job #{job_id}; reconciliation required",
+                             actor_subject="workflow-worker")
         session.commit()
         return status or "fenced"
     if job.job_type == JOB_TRIGGER_EXECUTE:
@@ -574,17 +575,13 @@ def run_once(
     try:
         exhausted = jobs.reap_exhausted_job(session)
         if exhausted is not None:
-            try:
-                payload = json.loads(exhausted.payload_json)
-                if not isinstance(payload, dict):
-                    payload = {}
-            except (TypeError, ValueError):
-                payload = {}
-            if exhausted.job_type == JOB_ONBOARDING_ITEM:
+            payload = payloads.decode_object(exhausted.payload_json)
+            if payload is not None and exhausted.job_type == JOB_ONBOARDING_ITEM:
                 _cascade_terminal_failure(session, payload)
                 scheduler.advance_from_job(session, exhausted, success=False, error=jobs.EXHAUSTED_LEASE_ERROR)
-            elif exhausted.job_type == JOB_TRIGGER_EXECUTE:
-                delivery = session.get(db.TriggerDeliveryRecord, payload.get("delivery_id"))
+            elif payload is not None and exhausted.job_type == JOB_TRIGGER_EXECUTE:
+                delivery_id = payloads.record_id(payload.get("delivery_id"))
+                delivery = session.get(db.TriggerDeliveryRecord, delivery_id) if delivery_id is not None else None
                 if delivery is not None and delivery.status in {"received", "queued"}:
                     triggers.update_delivery(session, delivery, status="failed", error=jobs.EXHAUSTED_LEASE_ERROR)
             db.log_execution(session, run_id=_new_run_id(), action="workflow.job.exhausted",
