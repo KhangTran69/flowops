@@ -332,6 +332,26 @@ def poll_now(
     return {"ingested": connector_lib.poll_all_connectors(tenant_key=_actor_tenant(actor))}
 
 
+def _webhook_connector_record(
+    session: Session, connector_id: int, tenant_key: str | None, *, lock: bool = False
+) -> db.ConnectorRecord:
+    query = select(db.ConnectorRecord).where(
+        db.ConnectorRecord.id == connector_id,
+        db.ConnectorRecord.tenant_key == tenant_key,
+        db.ConnectorRecord.enabled.is_(True),
+    )
+    if lock:
+        query = query.with_for_update().execution_options(populate_existing=True)
+    record = session.execute(query).scalar_one_or_none()
+    if record is None:
+        raise HTTPException(404, "Connector not found.")
+
+    registered = connector_lib.CONNECTOR_REGISTRY.get(record.connector_type)
+    if registered is None or registered.kind != "webhook":
+        raise HTTPException(405, f"Connector '{record.name}' is polled, not pushed.")
+    return record
+
+
 @router.post("/connectors/{connector_id}/webhook", status_code=201)
 async def connector_webhook(
     connector_id: int,
@@ -346,19 +366,13 @@ async def connector_webhook(
     """
     import json as _json
 
-    record = session.get(db.ConnectorRecord, connector_id)
-    if record is None:
-        raise HTTPException(404, "Connector not found.")
-    if record.tenant_key != webhook_actor.tenant_key:
-        raise HTTPException(404, "Connector not found.")
-    if not record.enabled:
-        raise HTTPException(404, "Connector not found.")
-
-    # Delivery-mode check first (kind is stored on the record itself), so a
-    # polled connector answers 405 even when its secrets are unavailable.
-    registered = connector_lib.CONNECTOR_REGISTRY.get(record.connector_type)
-    if registered is None or registered.kind != "webhook":
-        raise HTTPException(405, f"Connector '{record.name}' is polled, not pushed.")
+    # Reject unavailable connectors before reading the body, without holding a
+    # row lock across a potentially slow upload.
+    _webhook_connector_record(session, connector_id, webhook_actor.tenant_key)
+    body = await _read_event_request_body(request)
+    # Re-read current configuration and enabled state; serialize verification
+    # and event ingestion with operator edits/deletion on PostgreSQL.
+    record = _webhook_connector_record(session, connector_id, webhook_actor.tenant_key, lock=True)
 
     try:
         connector = connector_lib.build_connector(
@@ -370,7 +384,6 @@ async def connector_webhook(
         # Configured but secret env missing -> service unavailable, not a crash.
         raise HTTPException(503, str(error)) from error
 
-    body = await _read_event_request_body(request)
     verifier = getattr(connector, "verify_webhook", None)
     if verifier is not None and not verifier(request, body):
         raise HTTPException(401, "Webhook signature verification failed.")
