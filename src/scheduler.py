@@ -16,7 +16,7 @@ from collections.abc import Iterable, Sequence
 from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import and_, or_, select, update
+from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.orm import Session
 
 from src import db, jobs, payloads, timers, triggers, workflow
@@ -227,6 +227,34 @@ def _finish_if_done(session: Session, run: db.WorkflowRunRecord, items: Sequence
         _log(session, "workflow.run.failed", run.request_id, f"run #{run.id} failed", "scheduler")
 
 
+def _ledger_requires_reconciliation(
+    session: Session, run: db.WorkflowRunRecord,
+    items: Sequence[db.ChecklistItemRecord], step_runs: Sequence[db.WorkflowStepRunRecord],
+) -> bool:
+    """Detect stranded or conflicting active links without selecting an owner."""
+    active = _active_step_runs(step_runs)
+    if not active:
+        return False
+    item_ids = {item.id for item in items}
+    if any(step.job_id is None or step.checklist_item_id not in item_ids for step in active):
+        return True
+    ids = {step.job_id for step in active}
+    counts = dict(session.execute(
+        select(db.WorkflowStepRunRecord.job_id, func.count())
+        .where(db.WorkflowStepRunRecord.job_id.in_(ids))
+        .group_by(db.WorkflowStepRunRecord.job_id)
+    ).all())
+    records = {job.id: job for job in session.execute(
+        select(db.WorkflowJobRecord).where(db.WorkflowJobRecord.id.in_(ids))
+    ).scalars()}
+    return any(
+        counts.get(job_id) != 1 or job_id not in records
+        or records[job_id].job_type != jobs.JOB_ONBOARDING_ITEM
+        or records[job_id].status not in {"queued", "running", "retry_scheduled"}
+        for job_id in ids
+    )
+
+
 def tick(
     session: Session,
     run_id: int | None = None,
@@ -288,6 +316,17 @@ def tick(
     step_runs = session.execute(
         select(db.WorkflowStepRunRecord).where(db.WorkflowStepRunRecord.run_id == run.id)
     ).scalars().all()
+    if _ledger_requires_reconciliation(session, run, items, step_runs):
+        run.status = "failed"
+        run.error = "Inconsistent active step ledger; operator reconciliation required."
+        run.completed_at = at
+        run.lease_owner_token = None
+        run.lease_expires_at = None
+        _events(session, run.id, "workflow.run.failed", {"error": run.error})
+        _log(session, "workflow.run.failed", run.request_id, run.error, "scheduler")
+        if commit:
+            session.commit()
+        return run
     _finish_if_done(session, run, items, step_runs, at)
 
     if run.status == "running":
@@ -434,7 +473,12 @@ def scheduled_payload_matches(
         return False
     step = links[0]
     run = session.get(db.WorkflowRunRecord, step.run_id)
-    return run is not None and all(
+    if run is None or run.status in TERMINAL_RUN_STATUSES or step.status not in ACTIVE_STEP_STATUSES:
+        return False
+    item = session.get(db.ChecklistItemRecord, step.checklist_item_id)
+    if item is None or item.request_id != run.request_id:
+        return False
+    return all(
         payloads.record_id(payload.get(key)) == expected
         for key, expected in (
             ("run_id", step.run_id), ("step_run_id", step.id),
@@ -453,6 +497,10 @@ def reconcile_failed_step(session: Session, job: db.WorkflowJobRecord, error: st
     if not links:
         return False
     if len(links) != 1:
+        db.log_execution(session, run_id=uuid.uuid4().hex[:12],
+                         action="workflow.job.ambiguous_ledger", status="failure",
+                         duration_ms=0, detail=f"job #{job.id}; multiple step links require reconciliation",
+                         actor_subject="workflow-worker")
         return True
     step = links[0]
     run = session.get(db.WorkflowRunRecord, step.run_id)
