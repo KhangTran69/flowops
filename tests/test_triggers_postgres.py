@@ -27,6 +27,9 @@ def pg_session():
         session.rollback()
     finally:
         session.close()
+        db.Base.metadata.drop_all(bind=db.engine)
+        # The following standalone benchmark expects an existing empty schema.
+        db.Base.metadata.create_all(bind=db.engine)
 
 
 def _create_event_source(session, key="pg-test-source"):
@@ -199,3 +202,48 @@ def test_pg_concurrent_scheduler_prevents_double_fire(pg_session):
 
     assert len(ticks1) == 1
     assert len(ticks2) == 0
+
+@pytest.mark.parametrize("scenario", ["replay", "mapping_failure", "identity_mismatch", "abandoned"])
+def test_trigger_worker_preserves_delivery_identity_and_terminal_state(pg_session, scenario):
+    session = pg_session
+    from datetime import timedelta
+
+    source = _create_event_source(session)
+    definition = _create_definition(session)
+    trigger = _create_trigger(session, source_key=source.key, definition_key=definition.key)
+    if scenario == "mapping_failure":
+        trigger.mapping_json = '{"employee_name":"$event.data.missing"}'
+    event = {"data": {"name": "Ledger Alice", "email": "alice@example.test", "department": "IT"}}
+    delivery = triggers.record_delivery(session, trigger.key, "ledger-event", event, status="queued")
+    delivery_id = delivery.id
+    envelope = {"delivery_id": delivery_id, "trigger_key": trigger.key,
+                "event_id": "different" if scenario == "identity_mismatch" else delivery.event_id,
+                "event_payload": {"data": {"name": "Untrusted copy"}}}
+    job = jobs.enqueue_job(session, job_type=jobs.JOB_TRIGGER_EXECUTE, payload=envelope, max_attempts=1)
+    job_id = job.id
+    if scenario == "replay":
+        jobs.enqueue_job(session, job_type=jobs.JOB_TRIGGER_EXECUTE, payload=envelope)
+    session.commit()
+    if scenario == "abandoned":
+        with db.SessionLocal() as owner:
+            claim = jobs.claim_job(owner, lease_seconds=1)
+            assert claim is not None and claim.id == job_id
+            claim.lease_expires_at = db.utcnow() - timedelta(seconds=1)
+            owner.commit()
+    result = worker.run_once()
+    assert result is not None and result.id == job_id
+    if scenario == "replay":
+        assert result.status == "succeeded"
+        assert worker.run_once().status == "succeeded"
+    else:
+        assert result.status == "failed"
+    session.expire_all()
+    stored = session.get(db.TriggerDeliveryRecord, delivery_id)
+    assert stored.status == ("succeeded" if scenario == "replay" else "queued" if scenario == "identity_mismatch" else "failed")
+    requests = session.query(db.OnboardingRequestRecord).all()
+    assert len(requests) == (1 if scenario == "replay" else 0)
+    if scenario == "replay":
+        assert requests[0].employee_name == "Ledger Alice"
+        assert stored.request_id == str(requests[0].id)
+    elif scenario != "identity_mismatch":
+        assert stored.error
