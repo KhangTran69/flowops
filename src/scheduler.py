@@ -124,6 +124,7 @@ def claim_run(
     worker_id: str = "scheduler",
     now: datetime | None = None,
     lease_seconds: int | None = None,
+    skip_locked: bool = False,
 ) -> db.WorkflowRunRecord | None:
     """Atomically claim a due run lease; returns None if another tick owns it."""
     at = _now(now)
@@ -134,7 +135,13 @@ def claim_run(
         or_(table.lease_owner_token.is_(None), table.lease_expires_at.is_(None), table.lease_expires_at < at),
     )
     if run_id is not None:
-        candidate_ids = [run_id]
+        if skip_locked and session.get_bind().dialect.name == "postgresql":
+            candidate_ids = session.execute(
+                select(table.id).where(table.id == run_id, claimable)
+                .with_for_update(skip_locked=True)
+            ).scalars().all()
+        else:
+            candidate_ids = [run_id]
     else:
         candidate_ids = session.execute(
             select(table.id).where(claimable).order_by(table.id).limit(10)
@@ -228,6 +235,7 @@ def tick(
     worker_id: str = "scheduler",
     lease_seconds: int | None = None,
     commit: bool = True,
+    skip_locked: bool = False,
 ) -> db.WorkflowRunRecord | None:
     """Claim one run and enqueue every currently ready step."""
     at = _now(now)
@@ -237,6 +245,7 @@ def tick(
         worker_id=worker_id,
         now=at,
         lease_seconds=lease_seconds,
+        skip_locked=skip_locked,
     )
     if run is None:
         TICK_COUNTS["empty"] += 1
@@ -440,11 +449,22 @@ def tick_all(*, now: datetime | None = None, worker_id: str = "scheduler") -> li
     session = db.SessionLocal()
     try:
         claimed: list[db.WorkflowRunRecord] = []
-        while True:
-            run = tick(session, now=now, worker_id=worker_id)
-            if run is None:
-                break
-            claimed.append(run)
+        # A successful tick releases its lease, even if the run is waiting
+        # for approval or a worker. Visit each running ID once per cycle so
+        # a waiting run cannot starve later runs, triggers or connectors.
+        run_ids = session.execute(
+            select(db.WorkflowRunRecord.id)
+            .where(db.WorkflowRunRecord.status == "running")
+            .order_by(db.WorkflowRunRecord.id)
+        ).scalars().all()
+        session.rollback()
+        for run_id in run_ids:
+            run = tick(session, run_id, now=now, worker_id=worker_id, skip_locked=True)
+            if run is not None:
+                # Later ticks may expire the session identity map. Keep the
+                # completed tick result readable after this sweep closes.
+                session.expunge(run)
+                claimed.append(run)
 
         # Tick trigger scheduler
         from src import jobs
