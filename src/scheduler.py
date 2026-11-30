@@ -26,6 +26,7 @@ ACTIVE_STEP_STATUSES = ("scheduled", "running")
 TERMINAL_RUN_STATUSES = ("cancelled", "completed", "failed")
 DEFAULT_MAX_PARALLEL = 4
 DEFAULT_LEASE_SECONDS = 60
+RUN_SWEEP_PAGE_SIZE = 100
 TICK_COUNTS = {"claimed": 0, "empty": 0}
 TRIGGER_TICK_COUNTS = {"fired": 0, "skipped": 0}
 CONNECTOR_TICK_COUNTS = {"ingested": 0, "errors": 0}
@@ -569,26 +570,38 @@ def cancel_run(session: Session, run_id: int, actor_subject: str, now: datetime 
     return run
 
 
-def tick_all(*, now: datetime | None = None, worker_id: str = "scheduler") -> list[db.WorkflowRunRecord]:
+def tick_all(
+    *, now: datetime | None = None, worker_id: str = "scheduler",
+    collect_results: bool = True,
+) -> list[db.WorkflowRunRecord]:
+    """Sweep a finite ID range; the daemon need not retain result snapshots."""
     session = db.SessionLocal()
     try:
         claimed: list[db.WorkflowRunRecord] = []
         # A successful tick releases its lease, even if the run is waiting
         # for approval or a worker. Visit each running ID once per cycle so
         # a waiting run cannot starve later runs, triggers or connectors.
-        run_ids = session.execute(
-            select(db.WorkflowRunRecord.id)
-            .where(db.WorkflowRunRecord.status == "running")
-            .order_by(db.WorkflowRunRecord.id)
-        ).scalars().all()
+        table = db.WorkflowRunRecord
+        ceiling = session.execute(select(func.max(table.id))).scalar_one()
         session.rollback()
-        for run_id in run_ids:
-            run = tick(session, run_id, now=now, worker_id=worker_id, skip_locked=True)
-            if run is not None:
-                # Later ticks may expire the session identity map. Keep the
-                # completed tick result readable after this sweep closes.
-                session.expunge(run)
-                claimed.append(run)
+        last_id = 0
+        while ceiling is not None and last_id < ceiling:
+            run_ids = session.execute(
+                select(table.id).where(
+                    table.status == "running", table.id > last_id, table.id <= ceiling,
+                ).order_by(table.id).limit(RUN_SWEEP_PAGE_SIZE)
+            ).scalars().all()
+            session.rollback()
+            if not run_ids:
+                break
+            last_id = run_ids[-1]
+            for run_id in run_ids:
+                run = tick(session, run_id, now=now, worker_id=worker_id, skip_locked=True)
+                if run is not None:
+                    # Later transactions may expire the identity map.
+                    session.expunge(run)
+                    if collect_results:
+                        claimed.append(run)
 
         # Tick trigger scheduler
         from src import jobs
@@ -666,7 +679,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"advanced run {run.id} ({run.status})")
         return 0
     while True:
-        tick_all()
+        tick_all(collect_results=False)
         time.sleep(max(0.1, args.interval))
 
 
