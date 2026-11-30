@@ -59,7 +59,7 @@ export default function Requests() {
       onRetry={reload}
       empty={!rows.length}
       emptyLabel={status ? `No ${status.replace(/_/g, ' ')} requests.` : 'No requests yet.'}
-      emptyAction={{ label: 'New request', onClick: () => { setFormError(''); setOpen(true) } }}
+      emptyAction={{ label: 'New request', ariaLabel: 'Create a request', onClick: () => { setFormError(''); setOpen(true) } }}
     >
       <RecordTable rows={rows} rowHref={(r) => `/requests/${r.id}`} columns={[
         { key: 'employee', header: 'Employee', render: (r) => <div><div className="font-medium">{r.employee_name}</div><div className="muted text-xs">{r.employee_email}</div></div> },

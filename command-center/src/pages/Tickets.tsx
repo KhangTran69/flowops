@@ -55,7 +55,7 @@ export default function Tickets() {
       onRetry={reload}
       empty={!rows.length}
       emptyLabel={search || status || priority || queue || category ? 'No tickets match the current filters.' : 'No tickets yet.'}
-      emptyAction={role !== 'viewer' ? { label: 'New ticket', onClick: () => setOpen(true) } : undefined}
+      emptyAction={role !== 'viewer' ? { label: 'New ticket', ariaLabel: 'Create a ticket', onClick: () => setOpen(true) } : undefined}
     >
       <RecordTable rows={rows} rowHref={(r) => `/tickets/${r.ticket_id}`} columns={[
         { key: 'title', header: 'Ticket', render: (r) => <div className="font-medium">{r.title}</div> },

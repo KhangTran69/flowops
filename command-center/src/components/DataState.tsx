@@ -4,7 +4,7 @@ import { cn } from '../lib/utils'
 
 export function DataState({ loading, error, status, empty, emptyLabel, emptyAction, onRetry, children, className }: {
   loading?: boolean; error?: string | null; status?: number; empty?: boolean;
-  emptyLabel?: string; emptyAction?: { label: string; onClick: () => void } | null;
+  emptyLabel?: string; emptyAction?: { label: string; ariaLabel?: string; onClick: () => void } | null;
   onRetry?: () => void; children?: ReactNode; className?: string
 }) {
   if (loading) return (
@@ -29,7 +29,7 @@ export function DataState({ loading, error, status, empty, emptyLabel, emptyActi
     <div className={cn('card p-6 text-center muted', className)} role="status" aria-live="polite">
       <p>{emptyLabel || 'Nothing here yet.'}</p>
       {emptyAction && (
-        <button className="btn mt-3" onClick={emptyAction.onClick}>{emptyAction.label}</button>
+        <button className="btn mt-3" onClick={emptyAction.onClick} aria-label={emptyAction.ariaLabel}>{emptyAction.label}</button>
       )}
     </div>
   )
