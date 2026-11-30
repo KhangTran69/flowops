@@ -117,3 +117,67 @@ def test_page_checkpoint_replays_after_partial_failure(database, monkeypatch):
     with db.SessionLocal() as session:
         assert json.loads(session.get(db.ConnectorRecord, record_id).cursor_json)["cursor"] is None
         assert len(session.execute(select(db.EventRecord)).scalars().all()) == 3
+
+
+def test_postgres_config_edit_waits_for_poll_and_resets_checkpoint(database, monkeypatch):
+    import json
+    from datetime import datetime, timezone
+    from threading import Event
+
+    from fastapi.testclient import TestClient
+
+    from src import api
+    from src.auth import Actor
+    from src.deps import _actor_from_header
+
+    monkeypatch.setenv("FLOWOPS_CONNECTOR_ALLOWED_HOSTS_JSON", '{"*":["j.example"]}')
+    config = {"base_url": "https://j.example", "email": "b@x",
+              "api_token_env": "FLOWOPS_CONNECTOR_JIRA_API_TOKEN", "jql": "project=OLD"}
+    with db.SessionLocal() as session:
+        record = db.ConnectorRecord(name="Paged", connector_type="jira", kind="polling",
+                                    enabled=True, config_json=json.dumps(config))
+        session.add(record)
+        session.commit()
+        connector_id = record.id
+    entered, release, editing = Event(), Event(), Event()
+    calls = []
+
+    class Paged:
+        def fetch_page(self, session, cursor):
+            calls.append(cursor)
+            entered.set()
+            assert release.wait(timeout=10)
+            return [connectors.NormalizedEvent("jira", "issue_updated", "existing", {})], "next"
+
+    monkeypatch.setattr(connectors, "build_connector", lambda *a, **kw: Paged())
+    actor = Actor("connector-admin", ("automation.admin",), source="bearer")
+    api.app.dependency_overrides[_actor_from_header] = lambda: actor
+    try:
+        with TestClient(api.app) as client, ThreadPoolExecutor(max_workers=2) as pool:
+            def edit():
+                editing.set()
+                return client.put(f"/connectors/{connector_id}", json={
+                    "name": "Paged", "connector_type": "jira",
+                    "config": {**config, "jql": "project=NEW"}, "enabled": False,
+                })
+
+            poll = pool.submit(connectors.poll_all_connectors, datetime.now(timezone.utc))
+            try:
+                assert entered.wait(timeout=10)
+                change = pool.submit(edit)
+                assert editing.wait(timeout=10)
+            finally:
+                release.set()
+            assert poll.result(timeout=20) == 1
+            response = change.result(timeout=20)
+            assert response.status_code == 200, response.text
+        with db.SessionLocal() as session:
+            record = session.get(db.ConnectorRecord, connector_id)
+            assert record.enabled is False
+            assert record.cursor_json is None and record.last_polled_at is None
+            assert json.loads(record.config_json)["jql"] == "project=NEW"
+            assert len(session.execute(select(db.EventRecord)).scalars().all()) == 1
+        assert connectors.poll_all_connectors(only_due=False) == 0
+        assert calls == [None]
+    finally:
+        api.app.dependency_overrides.pop(_actor_from_header, None)
