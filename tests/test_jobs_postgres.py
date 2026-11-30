@@ -157,3 +157,40 @@ def test_postgres_exhausted_abandoned_claim_is_terminalized_without_another_atte
         assert terminal.lease_owner_token is None
         session.commit()
         assert jobs.reap_exhausted_job(session, now=expired) is None
+
+
+def test_postgres_claim_does_not_lock_unrelated_due_jobs(client, monkeypatch):
+    # Interleave two real database sessions immediately after the first claim
+    # query, before its owner updates or commits. No thread scheduling or sleep.
+    with db.SessionLocal() as seed:
+        ids = [jobs.enqueue_job(seed, job_type=jobs.JOB_TRIGGER_EXECUTE, payload={}).id for _ in range(2)]
+        seed.commit()
+    at = db.utcnow() + timedelta(seconds=1)
+    with db.SessionLocal() as primary, db.SessionLocal() as competitor:
+        execute = primary.execute
+        competing = []
+
+        def execute_with_competitor(*args, **kwargs):
+            result = execute(*args, **kwargs)
+            if not competing:
+                other = jobs.claim_job(competitor, "worker-b", now=at)
+                assert other is not None, "claim locked a job it would not own"
+                competing.append(other)
+            return result
+
+        monkeypatch.setattr(primary, "execute", execute_with_competitor)
+        first = jobs.claim_job(primary, "worker-a", now=at)
+        assert first is not None and first.id == ids[0]
+        assert len(competing) == 1 and competing[0].id == ids[1]
+        second = competing[0]
+        assert first.attempts == second.attempts == 1
+        assert first.lease_owner_token != second.lease_owner_token
+        assert jobs.complete_job(primary, first.id, first.lease_owner_token, now=at)
+        primary.commit()
+        assert jobs.complete_job(competitor, second.id, second.lease_owner_token, now=at)
+        competitor.commit()
+    with db.SessionLocal() as check:
+        for job_id in ids:
+            row = check.get(db.WorkflowJobRecord, job_id)
+            assert row.status == "succeeded" and row.attempts == 1
+        assert jobs.claim_job(check, "worker-c", now=at) is None

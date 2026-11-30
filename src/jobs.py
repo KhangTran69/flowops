@@ -109,7 +109,10 @@ def claim_job(
         .limit(candidate_limit)
     )
     if session.get_bind().dialect.name == "postgresql":
-        candidate_query = candidate_query.with_for_update(skip_locked=True)
+        # PostgreSQL locks every selected candidate until commit. A worker
+        # claims only one job; locking a batch hides unrelated due work from
+        # competing workers and can exhaust a bounded drain with false empties.
+        candidate_query = candidate_query.limit(min(candidate_limit, 1)).with_for_update(skip_locked=True)
     candidate_ids = session.execute(candidate_query).scalars().all()
 
     for job_id in candidate_ids:
