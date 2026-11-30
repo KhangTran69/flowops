@@ -7,7 +7,7 @@ import json
 import os
 import time
 import uuid
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import and_, select, update
 from sqlalchemy.orm import Session
@@ -62,6 +62,12 @@ def fire_due(
 ) -> list[db.WorkflowTimerRecord]:
     """Fire due timers once, conditionally, and enqueue escalation notices."""
     at = now or db.utcnow()
+    # SQLite returns naive datetimes even for timezone=True columns, so a
+    # caller-provided `now` read from the database can be naive while the
+    # default is aware. Normalize both sides before subtracting, matching the
+    # rest of the codebase.
+    if at.tzinfo is None:
+        at = at.replace(tzinfo=timezone.utc)
     table = db.WorkflowTimerRecord
     candidates = session.execute(
         select(table.id)
@@ -94,7 +100,13 @@ def fire_due(
         item = session.get(db.ChecklistItemRecord, timer.item_id)
         if item is None:
             continue
-        elapsed = max(0, int((at - timer.due_at).total_seconds() // 60))
+        # SQLite returns naive datetimes even for timezone=True columns, so the
+        # default (aware) `now` cannot be subtracted from it directly. Normalize
+        # the persisted value to UTC, matching the rest of the codebase.
+        due_at = timer.due_at
+        if due_at.tzinfo is None:
+            due_at = due_at.replace(tzinfo=timezone.utc)
+        elapsed = max(0, int((at - due_at).total_seconds() // 60))
         db.log_execution(
             session,
             run_id=uuid.uuid4().hex[:12],
