@@ -341,7 +341,7 @@ jobs:
         run: |
           docker run --rm \
             -v "${{ github.workspace }}:/src" \
-            gitleaks/gitleaks:v8.30.1 detect \
+            ghcr.io/gitleaks/gitleaks:v8.30.1 detect \
             --source /src \
             --config /src/.gitleaks.toml \
             --redact \
