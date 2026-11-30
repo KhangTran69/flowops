@@ -492,3 +492,48 @@ def test_jwks_parser_recursion_failure_is_authentication_error(monkeypatch):
     monkeypatch.setattr(auth, "_read_signing_keys", fetch)
     with pytest.raises(AuthenticationError, match="signing keys"):
         auth._signing_keys("https://synthetic.example/keys", "unknown")
+
+
+@pytest.mark.parametrize("depth", [33, 1200])
+def test_entra_nested_header_is_rejected_before_provider_lookup(client, monkeypatch, depth):
+    import base64
+
+    from src import auth
+
+    monkeypatch.setenv("FLOWOPS_AUTH_REQUIRED", "true")
+    monkeypatch.setenv("FLOWOPS_ENTRA_ISSUER", "https://nested.example")
+    monkeypatch.setenv("FLOWOPS_ENTRA_AUDIENCE", "flowops")
+    monkeypatch.setenv("FLOWOPS_ENTRA_JWKS_URL", "https://nested.example/keys")
+    monkeypatch.setattr(auth.requests, "get", lambda *a, **kw: pytest.fail("malformed header contacted provider"))
+    header = b'{"alg":"RS256","kid":"test","extra":' + b"[" * depth + b"0" + b"]" * depth + b"}"
+    encoded = base64.urlsafe_b64encode(header).rstrip(b"=").decode("ascii")
+    token = encoded + ".e30.AA"
+    assert len(token) < auth._MAX_BEARER_BYTES
+    response = client.get("/auth/me", headers={"Authorization": "Bearer " + token})
+    assert response.status_code == 401
+
+
+def test_entra_payload_decoder_recursion_is_rejected_and_recovers(monkeypatch):
+    import jwt
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    from jwt.algorithms import RSAAlgorithm
+
+    from src import auth
+
+    private = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    jwk = {**json.loads(RSAAlgorithm.to_jwk(private.public_key())), "kid": "synthetic"}
+    env = {"FLOWOPS_AUTH_REQUIRED": "true", "FLOWOPS_ENTRA_ISSUER": "https://decoder.example",
+           "FLOWOPS_ENTRA_AUDIENCE": "flowops", "FLOWOPS_ENTRA_JWKS_URL": "https://decoder.example/keys"}
+    token = jwt.encode({"iss": env["FLOWOPS_ENTRA_ISSUER"], "aud": "flowops", "sub": "actor",
+                        "exp": 4102444800, "roles": ["automation.operator"]},
+                       private, algorithm="RS256", headers={"kid": "synthetic"})
+    monkeypatch.setattr(auth, "_signing_keys", lambda *_args: [jwk])
+
+    def fail_decode(*args, **kwargs):
+        raise RecursionError("synthetic payload decoder failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(auth.jwt, "decode", fail_decode)
+        with pytest.raises(AuthenticationError, match="rejected"):
+            authenticate_bearer("Bearer " + token, environ=env)
+    assert authenticate_bearer("Bearer " + token, environ=env).subject == "actor"
