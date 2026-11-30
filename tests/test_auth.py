@@ -11,6 +11,22 @@ from src.auth import AuthenticationError, authenticate_bearer
 from src.services import onboarding as onboarding_service
 
 
+class _KeyResponse:
+    status_code = 200
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_args):
+        pass
+
+    def raise_for_status(self):
+        pass
+
+    def iter_content(self, **_kwargs):
+        yield json.dumps(self.json()).encode()
+
+
 @pytest.fixture
 def client(tmp_path, monkeypatch):
     monkeypatch.setenv("FLOWOPS_DEV_TENANT_KEY", "tenant-a")
@@ -84,9 +100,7 @@ def test_entra_jwt_claims_and_jwks_cache(monkeypatch):
     token = __import__("jwt").encode(payload, private_key, algorithm="RS256", headers={"kid": "test-key"})
 
     calls = []
-    class Response:
-        status_code = 200
-        def raise_for_status(self): pass
+    class Response(_KeyResponse):
         def json(self): return {"keys": [public_jwk]}
 
     monkeypatch.setattr("src.auth.requests.get", lambda *args, **kwargs: calls.append(args) or Response())
@@ -278,11 +292,7 @@ def test_signed_entra_claims_fail_closed_on_ambiguous_identity(monkeypatch):
     }
     monkeypatch.setattr(_authenticate_jwt, "cache", {}, raising=False)
 
-    class Response:
-        status_code = 200
-        def raise_for_status(self):
-            pass
-
+    class Response(_KeyResponse):
         def json(self):
             return {"keys": [jwk]}
 
@@ -314,7 +324,10 @@ def test_signed_entra_claims_fail_closed_on_ambiguous_identity(monkeypatch):
         authenticate(base, {"kid": ""})
 
     # Duplicate kid entries and non-signing keys must not be trusted.
-    for bad_keys in ([jwk, jwk], [{**jwk, "use": "enc"}], ["not a key"]):
+    for bad_keys in (
+        [jwk, jwk], [{**jwk, "use": "enc"}], [{**jwk, "key_ops": ["sign"]}],
+        [{**jwk, "key_ops": "verify"}], ["not a key"],
+    ):
         monkeypatch.setattr(_authenticate_jwt, "cache", {}, raising=False)
 
         class BadResponse(Response):
@@ -339,3 +352,188 @@ def test_entra_configuration_rejects_unsafe_key_urls(url):
             "FLOWOPS_ENTRA_ISSUER": "https://issuer.example",
             "FLOWOPS_ENTRA_AUDIENCE": "flowops", "FLOWOPS_ENTRA_JWKS_URL": url,
         })
+
+
+def test_malformed_bearer_fails_before_network(client, monkeypatch):
+    monkeypatch.setenv("FLOWOPS_AUTH_REQUIRED", "true")
+    monkeypatch.setenv("FLOWOPS_DEV_BEARER_TOKEN", "dev-secret")
+    assert client.get("/auth/me", headers=[(b"Authorization", b"Bearer \xe9")]).status_code == 401
+    with pytest.raises(AuthenticationError, match="Malformed"):
+        authenticate_bearer("Bearer " + "x" * 16385, environ={
+            "FLOWOPS_AUTH_REQUIRED": "true", "FLOWOPS_DEV_BEARER_TOKEN": "dev-secret",
+        })
+
+
+def test_jwks_rotation_refresh_is_bounded_and_expiry_fails_closed(monkeypatch):
+    import jwt
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    from jwt.algorithms import RSAAlgorithm
+
+    from src import auth
+
+    old = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    new = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    keys = [{**json.loads(RSAAlgorithm.to_jwk(old.public_key())), "kid": "old"}]
+    clock = [100.0]
+    calls = []
+    failed = [False]
+
+    class Response(_KeyResponse):
+        def json(self):
+            return {"keys": keys}
+
+    def fetch(*args, **kwargs):
+        calls.append((args, kwargs))
+        if failed[0]:
+            raise auth.requests.ConnectionError("synthetic provider outage")
+        return Response()
+
+    monkeypatch.setattr(auth._authenticate_jwt, "cache", {}, raising=False)
+    monkeypatch.setattr(auth.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(auth.requests, "get", fetch)
+    env = {"FLOWOPS_AUTH_REQUIRED": "true", "FLOWOPS_ENVIRONMENT": "production",
+           "FLOWOPS_ENTRA_ISSUER": "https://rotation.example", "FLOWOPS_ENTRA_AUDIENCE": "flowops",
+           "FLOWOPS_ENTRA_JWKS_URL": "https://rotation.example/keys"}
+    claims = {"iss": env["FLOWOPS_ENTRA_ISSUER"], "aud": "flowops", "sub": "actor",
+              "exp": 4102444800, "roles": ["automation.operator"]}
+
+    def authenticate(key, kid, **overrides):
+        token = jwt.encode({**claims, **overrides}, key, algorithm="RS256", headers={"kid": kid})
+        return authenticate_bearer("Bearer " + token, environ=env)
+
+    assert authenticate(old, "old").subject == "actor"
+    keys[:] = [{**json.loads(RSAAlgorithm.to_jwk(new.public_key())), "kid": "new"}]
+    for _ in range(3):
+        with pytest.raises(AuthenticationError):
+            authenticate(new, "new")
+    assert len(calls) == 1
+    clock[0] += 31
+    assert authenticate(new, "new").subject == "actor"
+    assert len(calls) == 2
+    with pytest.raises(AuthenticationError):
+        authenticate(old, "old")
+    for value in (True, "4102444800", 4102444800.5, None):
+        with pytest.raises(AuthenticationError):
+            authenticate(new, "new", exp=value)
+    assert len(calls) == 2
+    failed[0] = True
+    clock[0] += 301
+    for _ in range(3):
+        with pytest.raises(AuthenticationError, match="signing keys"):
+            authenticate(new, "new")
+    assert len(calls) == 3
+    assert all(kwargs["stream"] and not kwargs["allow_redirects"] for _, kwargs in calls)
+
+
+def test_jwks_rejects_oversized_response_and_closes(monkeypatch):
+    from src import auth
+
+    closed = []
+
+    class Oversized(_KeyResponse):
+        def iter_content(self, **_kwargs):
+            yield b"x" * (auth._MAX_JWKS_BYTES + 1)
+
+        def __exit__(self, *_args):
+            closed.append(True)
+
+    monkeypatch.setattr(auth.requests, "get", lambda *args, **kwargs: Oversized())
+    with pytest.raises(ValueError, match="size limit"):
+        auth._read_signing_keys("https://synthetic.example/keys")
+    assert closed == [True]
+
+
+def test_jwks_failed_refresh_cooldown_preserves_expiry_and_recovers(monkeypatch):
+    from src import auth
+
+    clock = [100.0]
+    calls = []
+    original = [{"kid": "old"}]
+    rotated = [{"kid": "new"}]
+    url = "https://synthetic.example/keys"
+
+    def fetch(_url):
+        calls.append(clock[0])
+        if len(calls) == 1:
+            return original
+        if len(calls) == 2:
+            clock[0] += 40
+            raise auth.requests.Timeout("synthetic slow failure")
+        return rotated
+
+    monkeypatch.setattr(auth._authenticate_jwt, "cache", {}, raising=False)
+    monkeypatch.setattr(auth.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(auth, "_read_signing_keys", fetch)
+    assert auth._signing_keys(url, "old") == original
+    clock[0] = 390.0
+    with pytest.raises(AuthenticationError, match="signing keys"):
+        auth._signing_keys(url, "new")
+    # Expiry passed during the failed refresh; no stale keys or immediate retry.
+    for kid in ("old", "new"):
+        with pytest.raises(AuthenticationError, match="signing keys"):
+            auth._signing_keys(url, kid)
+    assert len(calls) == 2
+    clock[0] = 459.0
+    with pytest.raises(AuthenticationError, match="signing keys"):
+        auth._signing_keys(url, "new")
+    assert len(calls) == 2
+    clock[0] = 460.0
+    assert auth._signing_keys(url, "new") == rotated
+    assert len(calls) == 3
+
+
+def test_jwks_parser_recursion_failure_is_authentication_error(monkeypatch):
+    from src import auth
+
+    def fetch(_url):
+        raise RecursionError("synthetic decoder recursion limit")
+
+    monkeypatch.setattr(auth._authenticate_jwt, "cache", {}, raising=False)
+    monkeypatch.setattr(auth, "_read_signing_keys", fetch)
+    with pytest.raises(AuthenticationError, match="signing keys"):
+        auth._signing_keys("https://synthetic.example/keys", "unknown")
+
+
+@pytest.mark.parametrize("depth", [33, 1200])
+def test_entra_nested_header_is_rejected_before_provider_lookup(client, monkeypatch, depth):
+    import base64
+
+    from src import auth
+
+    monkeypatch.setenv("FLOWOPS_AUTH_REQUIRED", "true")
+    monkeypatch.setenv("FLOWOPS_ENTRA_ISSUER", "https://nested.example")
+    monkeypatch.setenv("FLOWOPS_ENTRA_AUDIENCE", "flowops")
+    monkeypatch.setenv("FLOWOPS_ENTRA_JWKS_URL", "https://nested.example/keys")
+    monkeypatch.setattr(auth.requests, "get", lambda *a, **kw: pytest.fail("malformed header contacted provider"))
+    header = b'{"alg":"RS256","kid":"test","extra":' + b"[" * depth + b"0" + b"]" * depth + b"}"
+    encoded = base64.urlsafe_b64encode(header).rstrip(b"=").decode("ascii")
+    token = encoded + ".e30.AA"
+    assert len(token) < auth._MAX_BEARER_BYTES
+    response = client.get("/auth/me", headers={"Authorization": "Bearer " + token})
+    assert response.status_code == 401
+
+
+def test_entra_payload_decoder_recursion_is_rejected_and_recovers(monkeypatch):
+    import jwt
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    from jwt.algorithms import RSAAlgorithm
+
+    from src import auth
+
+    private = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    jwk = {**json.loads(RSAAlgorithm.to_jwk(private.public_key())), "kid": "synthetic"}
+    env = {"FLOWOPS_AUTH_REQUIRED": "true", "FLOWOPS_ENTRA_ISSUER": "https://decoder.example",
+           "FLOWOPS_ENTRA_AUDIENCE": "flowops", "FLOWOPS_ENTRA_JWKS_URL": "https://decoder.example/keys"}
+    token = jwt.encode({"iss": env["FLOWOPS_ENTRA_ISSUER"], "aud": "flowops", "sub": "actor",
+                        "exp": 4102444800, "roles": ["automation.operator"]},
+                       private, algorithm="RS256", headers={"kid": "synthetic"})
+    monkeypatch.setattr(auth, "_signing_keys", lambda *_args: [jwk])
+
+    def fail_decode(*args, **kwargs):
+        raise RecursionError("synthetic payload decoder failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(auth.jwt, "decode", fail_decode)
+        with pytest.raises(AuthenticationError, match="rejected"):
+            authenticate_bearer("Bearer " + token, environ=env)
+    assert authenticate_bearer("Bearer " + token, environ=env).subject == "actor"
