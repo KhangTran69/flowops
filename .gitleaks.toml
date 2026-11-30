@@ -1,0 +1,31 @@
+# Gitleaks configuration for FlowOps.
+#
+# This file is intentionally additive over gitleaks' built-in rule set:
+# `useDefault = true` keeps every stock rule active. The allowlist below only
+# waives a small set of PRE-EXISTING, NON-PRODUCTION findings that gitleaks
+# flags as `generic-api-key` high-entropy strings:
+#
+#   * `actor_subject=actor.subject`          - a Python keyword-argument identifier,
+#                                               not a secret (3 occurrences).
+#   * `whsec-LEAKCANARY-...test-secret`      - test webhook-secret canary (2).
+#   * `pg-secret-key-12345...`               - test-only fixture value (2).
+#   * `test-secret-key-12345...`             - test-only fixture value (6).
+#   * `api-secret-123`                       - test-only fixture value (1).
+#
+# These were already committed before this gate existed and are test
+# values, never real credentials. The allowlist is deliberately narrow so any
+# NEW secret — including a real key added to the same files — still fails CI.
+title = "FlowOps gitleaks config (additive over gitleaks defaults)"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Pre-existing non-production test fixtures and an identifier false positive"
+regexes = [
+    '''actor_subject\s*=\s*actor\.subject''',
+    '''LEAKCANARY''',
+    '''test-secret-key-12345''',
+    '''pg-secret-key-12345''',
+    '''api-secret-123''',
+]

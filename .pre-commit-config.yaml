@@ -24,3 +24,21 @@ repos:
       - id: check-json
         exclude: ^tests/openapi_snapshot\.json$
       - id: check-merge-conflict
+  - repo: https://github.com/gitleaks/gitleaks
+    # Local mirror of the CI secret-scan job (see .github/workflows/ci.yml).
+    # Scans staged changes; committed pre-existing fixtures are allowlisted
+    # in .gitleaks.toml so only NEW secrets block the commit.
+    rev: v8.30.1
+    hooks:
+      - id: gitleaks
+        # Use the repo allowlist config (.gitleaks.toml) explicitly.
+        args: ["--config", ".gitleaks.toml"]
+  - repo: local
+    # Local mirror of the CI supply-chain job (see .github/workflows/ci.yml).
+    # Requires pip-audit, which is installed via requirements-dev.txt.
+    hooks:
+      - id: pip-audit
+        name: pip-audit (dependency vulnerabilities)
+        entry: pip-audit -r requirements.txt --ignore-vuln CVE-2026-126360
+        language: system
+        pass_filenames: false
