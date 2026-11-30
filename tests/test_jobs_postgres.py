@@ -158,7 +158,6 @@ def test_postgres_exhausted_abandoned_claim_is_terminalized_without_another_atte
         session.commit()
         assert jobs.reap_exhausted_job(session, now=expired) is None
 
-
 def test_postgres_claim_does_not_lock_unrelated_due_jobs(client, monkeypatch):
     # Interleave two real database sessions immediately after the first claim
     # query, before its owner updates or commits. No thread scheduling or sleep.
@@ -194,3 +193,48 @@ def test_postgres_claim_does_not_lock_unrelated_due_jobs(client, monkeypatch):
             row = check.get(db.WorkflowJobRecord, job_id)
             assert row.status == "succeeded" and row.attempts == 1
         assert jobs.claim_job(check, "worker-c", now=at) is None
+@pytest.mark.parametrize("raw", ["[]", "{", '{"value":1e999}', '{"deep":' + "[" * 140 + "0" + "]" * 140 + "}"])
+def test_invalid_stored_job_payload_is_terminal_and_next_job_runs(client, monkeypatch, raw):
+    from src import worker
+
+    adapter = type("NeverAdapter", (), {"execute": lambda *a, **kw: pytest.fail("invalid payload executed")})()
+    monkeypatch.setattr(worker, "ACTION_ADAPTER", adapter)
+    with db.SessionLocal() as session:
+        job = jobs.enqueue_job(session, job_type=jobs.JOB_ONBOARDING_ITEM, payload={})
+        job.payload_json = raw
+        following = jobs.enqueue_job(session, job_type="synthetic-unsupported", payload={})
+        ids = job.id, following.id
+        session.commit()
+
+    failed = worker.run_once()
+    assert failed is not None and failed.id == ids[0]
+    assert failed.status == "failed" and failed.attempts == 1
+    assert failed.last_error == "Invalid job payload."
+    assert failed.lease_owner_token is None
+    processed = worker.run_once()
+    assert processed is not None and processed.id == ids[1]
+    assert processed.last_error == "Unsupported job type: synthetic-unsupported"
+    with db.SessionLocal() as session:
+        assert session.query(db.ExecutionLogRecord).filter_by(action="workflow.job.invalid_payload").count() == 1
+
+
+@pytest.mark.parametrize("raw", ["[]", '{"item_id":[],"request_id":1}', '{"run_id":"bad","step_run_id":2}',
+                                '{"deep":' + "[" * 140 + "0" + "]" * 140 + "}"])
+def test_exhausted_corrupt_job_is_reaped_without_rollback_loop(client, raw):
+    from src import worker
+
+    with db.SessionLocal() as session:
+        job = jobs.enqueue_job(session, job_type=jobs.JOB_ONBOARDING_ITEM, payload={}, max_attempts=1)
+        job.payload_json = raw
+        job_id = job.id
+        session.commit()
+        claimed = jobs.claim_job(session, "abandoned", lease_seconds=1)
+        assert claimed is not None
+        claimed.lease_expires_at = db.utcnow() - timedelta(seconds=1)
+        session.commit()
+    reaped = worker.run_once()
+    assert reaped is not None and reaped.id == job_id and reaped.status == "failed"
+    assert reaped.attempts == 1 and reaped.lease_owner_token is None
+    assert worker.run_once() is None
+    with db.SessionLocal() as session:
+        assert session.query(db.ExecutionLogRecord).filter_by(action="workflow.job.exhausted").count() == 1
