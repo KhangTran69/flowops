@@ -212,6 +212,7 @@ def main():
         page.set_viewport_size({'width': 1280, 'height': 900})
         page.goto(base + '/jobs')
         expect(page.get_by_role('heading', name='Workflow jobs')).to_be_visible()
+        page.get_by_label('Status').select_option('queued')
         job = page.locator('table:visible tbody tr').filter(has_text='onboarding.item.execute').first
         expect(job).to_be_visible(timeout=15000)
         job.click()
