@@ -3,6 +3,7 @@
 import json
 import os
 import secrets
+import threading
 import time
 from dataclasses import dataclass
 from typing import Any
@@ -18,6 +19,14 @@ class Actor:
     roles: tuple[str, ...]
     source: str = "local"  # local | bearer | session
     tenant_key: str | None = None
+
+
+_JWKS_LOCK = threading.Lock()
+_JWKS_TTL = 300
+_JWKS_REFRESH_INTERVAL = 30
+_MAX_JWKS_BYTES = 256 * 1024
+_MAX_BEARER_BYTES = 16384
+_MAX_JWT_HEADER_DEPTH = 32
 
 
 class AuthenticationError(ValueError):
@@ -68,6 +77,50 @@ def _validate_entra_urls(issuer: str, jwks_url: str) -> None:
             raise AuthenticationError(f"Entra {label} must be a trusted HTTPS URL.")
 
 
+def _read_signing_keys(url: str) -> list[dict[str, Any]]:
+    with requests.get(url, timeout=5, allow_redirects=False, stream=True) as response:
+        response.raise_for_status()
+        if not 200 <= response.status_code < 300:
+            raise ValueError("Signing key response was not successful.")
+        body = bytearray()
+        for chunk in response.iter_content(chunk_size=16384):
+            if len(body) + len(chunk) > _MAX_JWKS_BYTES:
+                raise ValueError("Signing key response exceeds size limit.")
+            body.extend(chunk)
+        payload = json.loads(body)
+    keys = payload["keys"]
+    if not isinstance(keys, list) or not 1 <= len(keys) <= 100 or not all(isinstance(item, dict) for item in keys):
+        raise ValueError("Malformed signing key set.")
+    return keys
+
+
+def _signing_keys(url: str, kid: str) -> list[dict[str, Any]]:
+    # One bounded refresh per configured endpoint and process, even if many
+    # callers submit unknown key IDs. Known cached keys expire normally.
+    with _JWKS_LOCK:
+        cache = _authenticate_jwt.__dict__.setdefault("cache", {})
+        now = time.monotonic()
+        keys, expires, retry_after = cache.get(url, (None, 0, 0))
+        fresh = keys is not None and now < expires
+        if fresh and any(item.get("kid") == kid for item in keys):
+            return keys
+        if now < retry_after:
+            if fresh:
+                return keys
+            raise AuthenticationError("Unable to retrieve Entra signing keys.")
+        cache[url] = (keys, expires, now + _JWKS_REFRESH_INTERVAL)
+        try:
+            keys = _read_signing_keys(url)
+        except (requests.RequestException, KeyError, TypeError, ValueError, RecursionError) as error:
+            # A slow failed refresh must not consume its own retry cooldown.
+            # Preserve the original expiry; an outage never extends key trust.
+            cache[url] = (keys, expires, time.monotonic() + _JWKS_REFRESH_INTERVAL)
+            raise AuthenticationError("Unable to retrieve Entra signing keys.") from error
+        now = time.monotonic()
+        cache[url] = (keys, now + _JWKS_TTL, now + _JWKS_REFRESH_INTERVAL)
+        return keys
+
+
 def _authenticate_jwt(token: str, values: dict[str, str]) -> Actor:
     issuer = values.get("FLOWOPS_ENTRA_ISSUER")
     audience = values.get("FLOWOPS_ENTRA_AUDIENCE")
@@ -77,33 +130,33 @@ def _authenticate_jwt(token: str, values: dict[str, str]) -> Actor:
         raise AuthenticationError("Entra issuer, audience, and JWKS URL are required.")
 
     _validate_entra_urls(issuer, jwks_url)
-    cache = _authenticate_jwt.__dict__.setdefault("cache", {})
-    now = time.time()
-    keys, expires = cache.get(jwks_url, (None, 0))
-    if keys is None or expires <= now:
-        try:
-            response = requests.get(jwks_url, timeout=5, allow_redirects=False)
-            response.raise_for_status()
-            if 300 <= response.status_code < 400:
-                raise ValueError("Signing key redirects are not permitted.")
-            keys = response.json()["keys"]
-            if not isinstance(keys, list) or not all(isinstance(item, dict) for item in keys):
-                raise ValueError("Malformed signing key set.")
-            cache[jwks_url] = (keys, now + 300)
-        except (requests.RequestException, KeyError, TypeError, ValueError) as error:
-            raise AuthenticationError("Unable to retrieve Entra signing keys.") from error
-
     try:
         header = jwt.get_unverified_header(token)
+        # Keep header validation bounded independently of the JSON decoder's
+        # platform-specific recursion limit. No provider lookup for this input.
+        pending = [(header, 0)]
+        while pending:
+            value, depth = pending.pop()
+            if depth > _MAX_JWT_HEADER_DEPTH:
+                raise ValueError("Signing header nesting exceeds limit.")
+            if isinstance(value, dict):
+                pending.extend((item, depth + 1) for item in value.values())
+            elif isinstance(value, list):
+                pending.extend((item, depth + 1) for item in value)
         kid = header.get("kid")
-        if not isinstance(kid, str) or not kid or header.get("alg") != "RS256":
+        if not isinstance(kid, str) or not kid or len(kid) > 256 or header.get("alg") != "RS256":
             raise ValueError("Missing key identifier or unsupported algorithm.")
+        keys = _signing_keys(jwks_url, kid)
         matches = [item for item in keys if item.get("kid") == kid]
         if len(matches) != 1:
             raise ValueError("Missing or ambiguous signing key.")
         key_data = matches[0]
         if key_data.get("kty") != "RSA" or key_data.get("use", "sig") != "sig" or key_data.get("alg", "RS256") != "RS256":
             raise ValueError("Unexpected signing key type or purpose.")
+        if "key_ops" in key_data:
+            operations = key_data["key_ops"]
+            if not isinstance(operations, list) or "verify" not in operations:
+                raise ValueError("Signing key does not permit verification.")
         key = jwt.algorithms.RSAAlgorithm.from_jwk(json.dumps(key_data))
         claims = jwt.decode(
             token,
@@ -113,9 +166,14 @@ def _authenticate_jwt(token: str, values: dict[str, str]) -> Actor:
             issuer=issuer,
             options={"require": ["exp", "iss", "aud", "sub"]},
         )
-    except (jwt.PyJWTError, StopIteration, TypeError, ValueError) as error:
+    except AuthenticationError:
+        raise
+    except (jwt.PyJWTError, StopIteration, TypeError, ValueError, OverflowError, RecursionError) as error:
         raise AuthenticationError("Entra bearer token was rejected.") from error
 
+    for name in ("exp", "iat", "nbf"):
+        if name in claims and type(claims[name]) is not int:
+            raise AuthenticationError("Invalid bearer time claim.")
     roles = _roles(claims)
     if required_role and required_role not in roles:
         raise AuthenticationError("Bearer token lacks the required automation role.")
@@ -171,13 +229,15 @@ def authenticate_bearer(
     if not authorization or not authorization.startswith("Bearer "):
         raise AuthenticationError("Bearer authentication is required.")
     token = authorization.removeprefix("Bearer ")
+    if not token or len(token) > _MAX_BEARER_BYTES or not token.isascii() or any(char.isspace() for char in token):
+        raise AuthenticationError("Malformed bearer token.")
     if values.get("FLOWOPS_ENTRA_ISSUER"):
         return _authenticate_jwt(token, values)
     expected = values.get("FLOWOPS_DEV_BEARER_TOKEN")
     if (
         environment == "development"
         and expected
-        and secrets.compare_digest(token, expected)
+        and secrets.compare_digest(token.encode(), expected.encode())
     ):
         return Actor(subject="configured-bearer", roles=("automation.operator",),
                      tenant_key=values.get("FLOWOPS_DEV_TENANT_KEY") or None)

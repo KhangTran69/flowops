@@ -444,3 +444,111 @@ def test_connector_webhook_rejects_missing_stable_id_and_bad_shapes(client, payl
     assert response.status_code == 422
     with db.SessionLocal() as session:
         assert session.query(db.EventRecord).count() == 0
+
+
+def test_connector_edit_and_resume_preserve_or_reset_checkpoint(client, monkeypatch):
+    import hashlib
+    import json
+
+    monkeypatch.setenv("FLOWOPS_CONNECTOR_ALLOWED_HOSTS_JSON", '{"*":["j.example"]}')
+    payload = {
+        "name": "Paged source", "connector_type": "jira",
+        "config": {"base_url": "https://j.example", "email": "b@x",
+                   "api_token_env": "FLOWOPS_CONNECTOR_JIRA_API_TOKEN", "jql": "project=OPS"},
+    }
+    result = client.post("/connectors", json=payload, headers=ADMIN)
+    assert result.status_code == 201, result.text
+    connector_id = result.json()["id"]
+    path = f"/connectors/{connector_id}"
+    with db.SessionLocal() as session:
+        record = session.get(db.ConnectorRecord, connector_id)
+        state = {"cursor": "opaque-page", "config_digest": hashlib.sha256(record.config_json.encode()).hexdigest(),
+                 "failures": 5, "last_batch": 50}
+        record.cursor_json = json.dumps(state)
+        record.last_polled_at = db.utcnow()
+        session.commit()
+
+    reordered = dict(reversed(list(payload["config"].items())))
+    renamed = {**payload, "name": "Renamed source", "config": reordered}
+    assert client.put(path, json=renamed, headers=ADMIN).status_code == 200
+    with db.SessionLocal() as session:
+        record = session.get(db.ConnectorRecord, connector_id)
+        assert json.loads(record.cursor_json) == state
+        assert record.last_polled_at is not None
+
+    assert client.put(path, json={**renamed, "enabled": False}, headers=ADMIN).status_code == 200
+    assert client.put(path, json=renamed, headers=ADMIN).status_code == 200
+    with db.SessionLocal() as session:
+        record = session.get(db.ConnectorRecord, connector_id)
+        assert record.last_polled_at is None
+        assert json.loads(record.cursor_json) == {**state, "failures": 0}
+
+    changed = {**renamed, "config": {**reordered, "jql": "project=NEW"}}
+    assert client.put(path, json=changed, headers=ADMIN).status_code == 200
+    with db.SessionLocal() as session:
+        record = session.get(db.ConnectorRecord, connector_id)
+        assert record.cursor_json is None and record.last_polled_at is None
+        assert connectors.connector_due(record, db.utcnow())
+        logs = session.query(db.ExecutionLogRecord).filter_by(action="connector.updated").all()
+        assert len(logs) == 4 and all(log.actor_subject for log in logs)
+        assert all("opaque-page" not in (log.detail or "") for log in logs)
+
+
+def test_restart_disabled_connector_replays_without_duplicate_events(client, monkeypatch):
+    import json
+
+    from src.auth import Actor
+    from src.deps import _actor_from_header
+
+    monkeypatch.setenv("FLOWOPS_CONNECTOR_ALLOWED_HOSTS_JSON", '{"*":["j.example"],"acme":["j.example"]}')
+    with db.SessionLocal() as session:
+        session.add(db.TenantRecord(key="acme", name="Acme", active=True))
+        record = db.ConnectorRecord(name="Paged source", connector_type="jira", kind="polling",
+                                    enabled=True, config_json="{}", tenant_key="acme")
+        session.add(record)
+        session.commit()
+        connector_id = record.id
+
+    calls = []
+
+    class Paged:
+        def fetch_page(self, session, cursor):
+            calls.append(cursor)
+            return [connectors.NormalizedEvent("jira", "issue_updated", "historical", {})], "opaque-next"
+
+    monkeypatch.setattr(connectors, "build_connector", lambda *a, **kw: Paged())
+    assert connectors.poll_all_connectors(only_due=False) == 1
+    restart = f"/connectors/{connector_id}/restart-scan"
+    assert client.post(restart).status_code == 409
+    with db.SessionLocal() as session:
+        record = session.get(db.ConnectorRecord, connector_id)
+        assert json.loads(record.cursor_json)["cursor"] == "opaque-next"
+        record.enabled = False
+        session.commit()
+    original_override = api.app.dependency_overrides.get(_actor_from_header)
+    try:
+        api.app.dependency_overrides[_actor_from_header] = lambda: Actor(
+            "other-admin", ("automation.admin",), source="bearer", tenant_key="other")
+        assert client.post(restart).status_code == 404
+        api.app.dependency_overrides[_actor_from_header] = lambda: Actor(
+            "acme-operator", ("automation.operator",), source="bearer", tenant_key="acme")
+        assert client.post(restart).status_code == 403
+        api.app.dependency_overrides[_actor_from_header] = lambda: Actor(
+            "acme-admin", ("automation.admin",), source="bearer", tenant_key="acme")
+        assert client.post(restart).status_code == 200
+    finally:
+        if original_override is None:
+            api.app.dependency_overrides.pop(_actor_from_header, None)
+        else:
+            api.app.dependency_overrides[_actor_from_header] = original_override
+    with db.SessionLocal() as session:
+        record = session.get(db.ConnectorRecord, connector_id)
+        assert not record.enabled and record.cursor_json is None and record.last_polled_at is None
+        audit = session.query(db.ExecutionLogRecord).filter_by(action="connector.scan_restarted").one()
+        assert audit.actor_subject == "acme-admin" and "opaque-next" not in audit.detail
+        record.enabled = True
+        session.commit()
+    assert connectors.poll_all_connectors(only_due=False) == 0
+    assert calls == [None, None]
+    with db.SessionLocal() as session:
+        assert session.query(db.EventRecord).count() == 1
