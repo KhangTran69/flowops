@@ -10,6 +10,7 @@ before handing deliveries to the shared ingestion pipeline in
 from __future__ import annotations
 
 import json
+import math
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -118,7 +119,7 @@ def _connector_out(record: db.ConnectorRecord) -> ConnectorOut:
         name=record.name,
         connector_type=record.connector_type,
         tenant_key=record.tenant_key,
-        config=json.loads(record.config_json or "{}"),
+        config=connector_lib.read_connector_config(record.config_json) or {},
         enabled=record.enabled,
         kind=record.kind,
         last_polled_at=record.last_polled_at.isoformat() if record.last_polled_at else None,
@@ -157,7 +158,8 @@ def _validate_connector_config(
     if missing:
         raise HTTPException(422, f"Connector config missing required keys: {missing}")
     for value in config.values():
-        if not isinstance(value, (str, int, float, bool)) or len(str(value)) > 500:
+        if (not isinstance(value, (str, int, float, bool)) or len(str(value)) > 500
+                or (isinstance(value, float) and not math.isfinite(value))):
             raise HTTPException(422, "Connector config values must be short scalars.")
     try:
         connector_lib.validate_connector_config(
@@ -266,9 +268,9 @@ def update_connector(
     record.kind = cls.kind
     record.tenant_key = payload.tenant_key
     # Reordering JSON keys or renaming the connector must not reset its cursor.
-    current_config = json.dumps(json.loads(record.config_json or "{}"), sort_keys=True, separators=(",", ":"))
+    stored_config = connector_lib.read_connector_config(record.config_json)
     new_config = json.dumps(payload.config, sort_keys=True, separators=(",", ":"))
-    config_changed = current_config != new_config
+    config_changed = stored_config is None or json.dumps(stored_config, sort_keys=True, separators=(",", ":")) != new_config
     resumed = payload.enabled and not record.enabled
     if config_changed:
         record.config_json = new_config
@@ -375,9 +377,12 @@ async def connector_webhook(
     record = _webhook_connector_record(session, connector_id, webhook_actor.tenant_key, lock=True)
 
     try:
+        config = connector_lib.read_connector_config(record.config_json)
+        if config is None:
+            raise ValueError("Stored connector configuration is invalid.")
         connector = connector_lib.build_connector(
             record.connector_type,
-            json.loads(record.config_json),
+            config,
             tenant_key=record.tenant_key,
         )
     except ValueError as error:

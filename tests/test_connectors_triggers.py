@@ -552,3 +552,70 @@ def test_restart_disabled_connector_replays_without_duplicate_events(client, mon
     assert calls == [None, None]
     with db.SessionLocal() as session:
         assert session.query(db.EventRecord).count() == 1
+
+
+@pytest.mark.parametrize("bad_config", ["[]", "{", '{"poll_interval":1e999}'])
+def test_corrupt_poll_config_isolated_and_operator_can_repair(client, monkeypatch, bad_config):
+    import json
+
+    monkeypatch.setenv("FLOWOPS_CONNECTOR_ALLOWED_HOSTS_JSON", '{"*":["j.example"]}')
+    at = db.utcnow()
+    with db.SessionLocal() as session:
+        broken = db.ConnectorRecord(name="Broken", connector_type="jira", kind="polling", enabled=True,
+                                    config_json=bad_config, cursor_json='{"failures":1e999,"cursor":"stale"}',
+                                    last_polled_at=at - timedelta(days=1))
+        healthy = db.ConnectorRecord(name="Healthy", connector_type="jira", kind="polling", enabled=True,
+                                     config_json='{"jql":"healthy"}')
+        session.add_all([broken, healthy])
+        session.commit()
+        broken_id, healthy_id = broken.id, healthy.id
+
+    calls = []
+
+    class Paged:
+        def fetch_page(self, session, cursor):
+            calls.append(cursor)
+            return [connectors.NormalizedEvent("jira", "issue_updated", "synthetic", {})], "next"
+
+    monkeypatch.setattr(connectors, "build_connector", lambda *a, **kw: Paged())
+    assert connectors.poll_all_connectors(at) == 1
+    assert calls == [None]
+    with db.SessionLocal() as session:
+        broken = session.get(db.ConnectorRecord, broken_id)
+        assert json.loads(broken.cursor_json)["failures"] == 1
+        assert json.loads(session.get(db.ConnectorRecord, healthy_id).cursor_json)["cursor"] == "next"
+        assert any(row.action == "connector.poll_failed" for row in session.query(db.ExecutionLogRecord))
+
+    listing = client.get("/connectors", headers=ADMIN)
+    assert listing.status_code == 200
+    assert next(row for row in listing.json() if row["id"] == broken_id)["config"] == {}
+    repaired = client.put(f"/connectors/{broken_id}", headers=ADMIN, json={
+        "name": "Repaired", "connector_type": "jira", "config": {
+            "base_url": "https://j.example", "email": "b@x", "api_token_env": "FLOWOPS_CONNECTOR_JIRA_API_TOKEN",
+            "jql": "project=OPS",
+        },
+    })
+    assert repaired.status_code == 200, repaired.text
+    with db.SessionLocal() as session:
+        broken = session.get(db.ConnectorRecord, broken_id)
+        assert broken.cursor_json is None and broken.last_polled_at is None
+    assert connectors.poll_all_connectors(at) == 1
+    assert calls == [None, None]
+
+
+def test_corrupt_webhook_config_fails_closed_until_repaired(client):
+    with db.SessionLocal() as session:
+        row = db.ConnectorRecord(name="Pushed", connector_type="generic", kind="webhook",
+                                 enabled=True, config_json="[]")
+        session.add(row)
+        session.commit()
+        connector_id = row.id
+    path = f"/connectors/{connector_id}"
+    payload = {"events": [{"type": "alert", "id": "synthetic", "payload": {}}]}
+    assert client.post(path + "/webhook", json=payload).status_code == 503
+    with db.SessionLocal() as session:
+        assert session.query(db.EventRecord).count() == 0
+    assert client.put(path, headers=ADMIN, json={"name": "Pushed", "connector_type": "generic", "config": {}}).status_code == 200
+    assert client.post(path + "/webhook", json=payload).status_code == 201
+    with db.SessionLocal() as session:
+        assert session.query(db.EventRecord).count() == 1
