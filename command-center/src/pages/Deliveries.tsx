@@ -33,7 +33,15 @@ export default function Deliveries() {
   return <>
     <PageHeader title="Notification deliveries" description="Inspect pending and failed notifications. Reconcile the destination before retrying any external action." actions={state === 'pending' && role !== 'viewer' && <button className="btn" onClick={retryPending}>Retry pending</button>} />
     <div className="card mb-4 p-3"><label><span className="label">Delivery state</span><select className="input" value={state} onChange={e => { setState(e.target.value === 'pending' ? 'pending' : 'failed'); setPage(0) }}><option value="failed">Failed</option><option value="pending">Pending</option></select></label></div>
-    <DataState loading={loading} error={error} status={status} onRetry={reload} empty={!rows.length}>
+    <DataState
+      loading={loading}
+      error={error}
+      status={status}
+      onRetry={reload}
+      empty={!rows.length}
+      emptyLabel={state === 'failed' ? 'No failed deliveries to reconcile.' : 'No pending deliveries in the outbox.'}
+      emptyAction={state === 'pending' && role !== 'viewer' ? { label: 'Retry pending', onClick: retryPending } : undefined}
+    >
       <RecordTable rows={rows} columns={[
         { key: 'id', header: 'Delivery', render: r => `#${r.id}` },
         { key: 'ticket_id', header: 'Resource', render: r => r.ticket_id || '—' },

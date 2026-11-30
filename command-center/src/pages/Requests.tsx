@@ -52,7 +52,15 @@ export default function Requests() {
   return <>
     <PageHeader title="Onboarding & offboarding requests" description="Workflow requests and their operator run state." actions={<button className="btn btn-primary" onClick={() => { setFormError(''); setOpen(true) }}><Plus size={15} /> New request</button>} />
     <div className="card mb-4 p-3"><FilterSelect label="Status" value={status} onChange={setStatus} options={['in_progress', 'completed', 'cancelled', 'failed']} /></div>
-    <DataState loading={loading} error={error} status={http} onRetry={reload} empty={!rows.length}>
+    <DataState
+      loading={loading}
+      error={error}
+      status={http}
+      onRetry={reload}
+      empty={!rows.length}
+      emptyLabel={status ? `No ${status.replace(/_/g, ' ')} requests.` : 'No requests yet.'}
+      emptyAction={{ label: 'New request', onClick: () => { setFormError(''); setOpen(true) } }}
+    >
       <RecordTable rows={rows} rowHref={(r) => `/requests/${r.id}`} columns={[
         { key: 'employee', header: 'Employee', render: (r) => <div><div className="font-medium">{r.employee_name}</div><div className="muted text-xs">{r.employee_email}</div></div> },
         { key: 'type', header: 'Type', render: (r) => <StatusBadge status={r.request_type} /> },
