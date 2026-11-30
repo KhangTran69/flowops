@@ -48,7 +48,15 @@ export default function Tickets() {
       <label><span className="label">Queue</span><input className="input" value={queue} onChange={e => setQueue(e.target.value)} /></label>
       <label><span className="label">Category</span><input className="input" value={category} onChange={e => setCategory(e.target.value)} /></label>
     </div>
-    <DataState loading={loading} error={error} status={http} onRetry={reload} empty={!rows.length}>
+    <DataState
+      loading={loading}
+      error={error}
+      status={http}
+      onRetry={reload}
+      empty={!rows.length}
+      emptyLabel={search || status || priority || queue || category ? 'No tickets match the current filters.' : 'No tickets yet.'}
+      emptyAction={role !== 'viewer' ? { label: 'New ticket', ariaLabel: 'Create a ticket', onClick: () => setOpen(true) } : undefined}
+    >
       <RecordTable rows={rows} rowHref={(r) => `/tickets/${r.ticket_id}`} columns={[
         { key: 'title', header: 'Ticket', render: (r) => <div className="font-medium">{r.title}</div> },
         { key: 'requester', header: 'Requester', render: (r) => r.requester_id },
