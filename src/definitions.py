@@ -17,9 +17,27 @@ from src.onboarding import WorkflowGraphError, validate_graph
 VALID_REQUEST_TYPES = ("onboarding", "offboarding")
 VALID_JOINS = ("all", "any")
 
+# Column widths of the rows a definition is persisted as (src/db.py). A value
+# above its width is accepted by the JSON validator but fails at INSERT time
+# with a database error, so it is rejected here as a 422 instead.
+MAX_KEY_LENGTH = 80  # workflow_definitions.key
+MAX_NAME_LENGTH = 200  # workflow_definitions.name
+MAX_STEP_KEY_LENGTH = 64  # checklist_items.step_key
+MAX_STEP_TEXT_LENGTH = 200  # checklist_items.step
+MAX_QUEUE_LENGTH = 64  # checklist_items.queue
+MAX_ACTION_LENGTH = 32  # checklist_items.action
+MAX_ESCALATION_QUEUE_LENGTH = 64  # checklist_items.escalation_queue
+
 
 class DefinitionError(ValueError):
     """Invalid definition, version, or migration request."""
+
+
+def _bounded(value: str, label: str, limit: int) -> str:
+    """Reject a persisted string that would not fit its database column."""
+    if len(value) > limit:
+        raise DefinitionError(f"{label} must be at most {limit} characters; got {len(value)}.")
+    return value
 
 
 def canonical_steps(steps: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
@@ -57,6 +75,12 @@ def validate_steps(steps: Sequence[Mapping[str, Any]], request_type: str) -> lis
     for step in normalized:
         if step["join"] not in VALID_JOINS:
             raise DefinitionError(f"Unsupported join mode: {step['join']!r}.")
+        _bounded(step["key"], "Step key", MAX_STEP_KEY_LENGTH)
+        _bounded(step["step"], "Step label", MAX_STEP_TEXT_LENGTH)
+        _bounded(step["queue"], "Step queue", MAX_QUEUE_LENGTH)
+        _bounded(step["action"], "Step action", MAX_ACTION_LENGTH)
+        if step["escalation_queue"]:
+            _bounded(step["escalation_queue"], "Step escalation_queue", MAX_ESCALATION_QUEUE_LENGTH)
         sla = step.get("sla_minutes")
         if sla is not None:
             if not isinstance(sla, int) or sla <= 0:
@@ -130,14 +154,17 @@ def create_definition(
     key = key.strip().lower()
     if not key:
         raise DefinitionError("Definition key is required.")
+    _bounded(key, "Definition key", MAX_KEY_LENGTH)
     if request_type not in VALID_REQUEST_TYPES:
         raise DefinitionError("request_type must be onboarding or offboarding.")
     if get_definition(session, key) is not None:
         raise DefinitionError(f"Definition {key!r} already exists.")
     normalized = validate_steps(steps, request_type)
+    name = name.strip()
+    _bounded(name, "Definition name", MAX_NAME_LENGTH)
     definition = db.WorkflowDefinitionRecord(
         key=key,
-        name=name.strip() or key,
+        name=name or key,
         request_type=request_type,
         status="draft",
         current_version=1,
