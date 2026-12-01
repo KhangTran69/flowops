@@ -120,7 +120,7 @@ jobs:
           python -m playwright install --with-deps chromium
           python scripts/capture_demo_screenshots.py
       - name: Upload demo screenshots
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: demo-screenshots
           path: docs/assets/*.png
@@ -130,7 +130,7 @@ jobs:
           FLOWOPS_DISPOSABLE_REHEARSAL: '1'
         run: ./scripts/backup_restore_rehearsal.sh
       - name: Upload backup-restore rehearsal evidence
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: backup-restore-timings
           path: backup-restore-timings.txt
@@ -201,7 +201,7 @@ jobs:
           python -m scripts.benchmark_console
       - name: Upload PostgreSQL benchmark evidence
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: postgres-console-benchmark
           path: |
@@ -217,7 +217,7 @@ jobs:
         working-directory: command-center
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: '22'
           cache: npm
@@ -238,7 +238,7 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: '3.13'
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: '22'
           cache: npm
