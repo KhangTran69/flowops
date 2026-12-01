@@ -13,6 +13,7 @@ from urllib.parse import urlsplit
 
 import requests
 from requests.adapters import HTTPAdapter
+from requests.exceptions import SSLError
 from urllib3 import HTTPSConnectionPool
 
 
@@ -44,7 +45,7 @@ class _PinnedHTTPSAdapter(HTTPAdapter):
         if parsed.scheme != "https" or request_hostname != self._hostname:
             raise requests.RequestException("Pinned webhook URL changed before delivery.")
         if verify is False:
-            raise requests.SSLError(
+            raise SSLError(
                 "Pinned webhook delivery requires TLS certificate verification."
             )
         if self._pool is None:
@@ -54,14 +55,14 @@ class _PinnedHTTPSAdapter(HTTPAdapter):
             ssl_context = pool_kwargs.get("ssl_context")
             if ssl_context is not None:
                 if ssl_context.verify_mode != ssl.CERT_REQUIRED:
-                    raise requests.SSLError(
+                    raise SSLError(
                         "Pinned webhook TLS verification is not configured."
                     )
             elif pool_kwargs.get("cert_reqs") not in (
                 "CERT_REQUIRED",
                 ssl.CERT_REQUIRED,
             ) or not (pool_kwargs.get("ca_certs") or pool_kwargs.get("ca_cert_dir")):
-                raise requests.SSLError(
+                raise SSLError(
                     "Pinned webhook CA verification could not be established."
                 )
             self._pool = HTTPSConnectionPool(
