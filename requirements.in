@@ -2,7 +2,8 @@ requests>=2.31
 pytest>=9.2.0
 fastapi>=0.162.2,<0.163.0 ; python_version < "3.11"
 fastapi>=0.165.0 ; python_version >= "3.11"
-uvicorn>=0.55.0
+uvicorn>=0.30,<0.55.0 ; python_version < "3.11"
+uvicorn>=0.55.0 ; python_version >= "3.11"
 httpx>=0.29.0
 sqlalchemy>=2.0,<2.1 ; python_version < "3.11"
 sqlalchemy>=2.1.9 ; python_version >= "3.11"
