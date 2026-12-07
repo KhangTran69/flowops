@@ -52,7 +52,7 @@ httpcore2==2.14.0 ; python_full_version < '3.11' and sys_platform != 'emscripten
     # via httpx2
 httpcore2==2.16.0 ; python_full_version >= '3.11' and sys_platform != 'emscripten'
     # via httpx2
-httpx==0.28.1
+httpx==0.29.0
     # via -r requirements.in
 httpx2==2.14.0 ; python_full_version < '3.11'
     # via mcp
@@ -191,7 +191,11 @@ typing-inspection==0.4.4
     #   pydantic
 urllib3==2.8.0
     # via requests
-uvicorn==0.54.0
+uvicorn==0.54.0 ; python_full_version < '3.11'
+    # via
+    #   -r requirements.in
+    #   mcp
+uvicorn==0.55.0 ; python_full_version >= '3.11'
     # via
     #   -r requirements.in
     #   mcp
