@@ -12,7 +12,7 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import and_, select, update
 from sqlalchemy.orm import Session
 
-from src import db
+from src import db, outbox
 
 PENDING = "pending"
 FIRED = "fired"
@@ -121,22 +121,19 @@ def fire_due(
             "FLOWOPS_NOTIFICATION_WEBHOOK_URL"
         )
         if url:
-            session.add(
-                db.NotificationOutboxRecord(
-                    url=url,
-                    payload_json=json.dumps(
-                        {
-                            "event": "onboarding.step.overdue",
-                            "request_id": timer.request_id,
-                            "item_id": item.id,
-                            "step": item.step,
-                            "minutes": elapsed,
-                        }
-                    ),
-                    ticket_id=str(timer.request_id),
-                    status="pending",
-                    attempts=0,
-                )
+            outbox.enqueue_delivery(
+                session,
+                url=url,
+                payload_json=json.dumps(
+                    {
+                        "event": "onboarding.step.overdue",
+                        "request_id": timer.request_id,
+                        "item_id": item.id,
+                        "step": item.step,
+                        "minutes": elapsed,
+                    }
+                ),
+                ticket_id=str(timer.request_id),
             )
         if item.status == "pending":
             escalation = None
