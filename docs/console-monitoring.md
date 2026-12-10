@@ -157,3 +157,27 @@ the synthetic p95 ceiling is 25 s and drain deadline 40 s. These intentionally
 loose ceilings are regression safeguards, not customer-facing SLOs. No provider
 or real workflow adapter is executed. Representative production staging,
 real provider latency, distributed hosts and larger sustained tests remain open.
+
+
+## Full migration-chain rehearsal (roadmap 2d)
+
+The PostgreSQL CI job creates a separate empty disposable database named
+`flowops_migration_rehearsal`, upgrades each revision from 0001 to the
+current single head, and inserts synthetic records at the relevant revision
+boundaries: 1,000 tickets, 50 onboarding requests/checklists, 50 runs and
+their step attempts/events, and 50 legacy workforce employees/requests/tasks.
+The final check compares every inserted column for every fixture and confirms
+legacy workforce tenant fields remain unassigned. A second upgrade to head
+must leave the records unchanged.
+
+The `migration-rehearsal` JSON artifact records the revision sequence,
+per-revision and total migration durations, fixture counts and reconciliation
+outcome. A failed upgrade or comparison fails CI. The script refuses a
+nonempty database, a non-loopback endpoint, a different database name or
+missing disposable/development opt-in. It never downgrades or deletes data.
+
+The 0001 baseline is metadata-driven; it creates many current tables early.
+This validates the actual migration chain and representative synthetic
+records, not reconstruction of every historical schema, production data
+volume or a protected staging migration. Existing manual-ticket rollback
+and backup/restore evidence remain required and unchanged.
