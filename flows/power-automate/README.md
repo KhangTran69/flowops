@@ -115,3 +115,18 @@ endpoint. Never put customer credentials in a flow body.
 See [`docs/runbooks/credentials-and-access.md`](../../docs/runbooks/credentials-and-access.md)
 and [`docs/runbooks/failed-jobs.md`](../../docs/runbooks/failed-jobs.md) for
 the operator procedures after deployment.
+
+
+## Signed HR trigger bridge
+
+The shared [signed bridge contract](../../docs/bridges/signed-trigger.md) supplies an
+authenticated intake path, stable event identity, durable receipt and explicit
+recovery behavior. Configure a dedicated tenant-scoped source and a published
+definition in an isolated simulated environment first. The bridge creates a
+request pinned to that definition; a separately authorized operator starts its
+workflow and handles approvals. A queued receipt is not workflow completion.
+
+The `signed-hr-trigger.json` reference invokes the included executable signing
+runner from an approved execution environment (for example a secured custom
+connector backed by that runner). Power Platform must bind its own connection,
+authentication and tenant configuration. This is not a native solution ZIP.

@@ -23,3 +23,20 @@ in n8n with **Workflows > Import from File**.
 - **Idempotency**: flow 01 derives a stable ticket id, and flow 02 sends an `Idempotency-Key`, so re-running an execution updates instead of duplicating.
 - **No silent failures**: HTTP nodes retry 3 times, validation throws, and every workflow routes errors to flow 03.
 - **Multi-tenant**: the client/tenant key travels with every request (`tenant` / `tenant_key`).
+
+
+## Signed HR trigger bridge
+
+The shared [signed bridge contract](../../docs/bridges/signed-trigger.md) supplies an
+authenticated intake path, stable event identity, durable receipt and explicit
+recovery behavior. Configure a dedicated tenant-scoped source and a published
+definition in an isolated simulated environment first. The bridge creates a
+request pinned to that definition; a separately authorized operator starts its
+workflow and handles approvals. A queued receipt is not workflow completion.
+
+Import `04-signed-hr-trigger.json` inactive, configure the inbound Header Auth
+and separate Crypto v2 HMAC credentials, and replace the placeholder HTTPS
+URL. Do not store signing secrets in expressions or workflow exports.
+The raw request body is generated once and passed unchanged to the HTTP node.
+Automatic retry is off: re-execute from the authenticated input with the same
+event ID and a fresh signature after reconciliation.
