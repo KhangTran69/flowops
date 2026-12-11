@@ -21,7 +21,7 @@ from pydantic import (
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from src import db, definitions, jobs, triggers, web
+from src import db, definitions, jobs, lease_clock, triggers, web
 from src.auth import Actor
 from src.deps import _global_admin_actor, _new_run_id
 
@@ -561,6 +561,7 @@ def create_trigger(
     except triggers.MappingError as error:
         raise HTTPException(status_code=422, detail=f"Invalid mapping: {error}") from error
 
+    at = lease_clock.sample(session)
     trigger = db.TriggerRecord(
         key=payload.key,
         name=payload.name,
@@ -573,8 +574,8 @@ def create_trigger(
         interval_seconds=payload.interval_seconds,
         daily_at_utc=payload.daily_at_utc,
         active=True,
-        created_at=db.utcnow(),
-        updated_at=db.utcnow(),
+        created_at=at,
+        updated_at=at,
     )
     session.add(trigger)
     session.flush()
@@ -654,7 +655,7 @@ def update_trigger(
         except triggers.MappingError as error:
             raise HTTPException(status_code=422, detail=f"Invalid mapping: {error}") from error
         trigger.mapping_json = json.dumps(payload.mapping_json, separators=(",", ":"))
-    trigger.updated_at = db.utcnow()
+    trigger.updated_at = lease_clock.sample(session)
     session.flush()
     db.log_execution(
         session,

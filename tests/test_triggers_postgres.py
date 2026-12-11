@@ -199,3 +199,25 @@ def test_pg_concurrent_scheduler_prevents_double_fire(pg_session):
 
     assert len(ticks1) == 1
     assert len(ticks2) == 0
+
+@pytest.mark.parametrize("skew_hours", [-6, 6])
+def test_pg_schedule_clock_skew_cannot_advance_or_delay_trigger(pg_session, monkeypatch, skew_hours):
+    from datetime import timedelta
+
+    from sqlalchemy import func, select
+
+    _create_event_source(pg_session)
+    trigger = _create_trigger(pg_session)
+    actual = pg_session.execute(select(func.clock_timestamp())).scalar_one()
+    trigger.schedule_kind = "interval"
+    trigger.interval_seconds = 60
+    trigger.last_fired_at = actual - timedelta(seconds=10)
+    pg_session.commit()
+    monkeypatch.setattr(db, "utcnow", lambda: actual + timedelta(hours=skew_hours))
+    assert triggers.tick_scheduler(pg_session) == []
+    trigger.last_fired_at = actual - timedelta(seconds=120)
+    pg_session.commit()
+    ticks = triggers.tick_scheduler(pg_session)
+    assert len(ticks) == 1
+    assert actual <= trigger.last_fired_at <= pg_session.execute(select(func.clock_timestamp())).scalar_one()
+    assert triggers.tick_scheduler(pg_session) == []

@@ -374,3 +374,39 @@ def test_postgres_concurrent_definition_versions_and_replay(client):
     repeated = client.post("/workflow-definitions/retry-def/publish", json={"version": 4}, headers=publish_headers)
     assert repeated.headers["Idempotency-Replayed"] == "true"
     assert repeated.json() == published.json()
+
+@pytest.mark.parametrize("skew_hours", [-6, 6])
+def test_postgres_idempotency_recovery_uses_database_clock(client, monkeypatch, skew_hours):
+    from fastapi import HTTPException, Response
+    from sqlalchemy import func, select
+
+    from src import idempotency
+
+    scope = idempotency.SCOPE_TICKET
+    key = "pg-clock-reservation"
+    request_hash = _request_hash()
+    with db.SessionLocal() as session, db.SessionLocal() as other:
+        actual = session.execute(select(func.clock_timestamp())).scalar_one()
+        monkeypatch.setattr(db, "utcnow", lambda: actual + timedelta(hours=skew_hours))
+        owner, replay = idempotency.reserve_key(session, Response(), key, request_hash, scope, "42")
+        assert owner and replay is None
+        record = session.get(db.IdempotencyRecord, key)
+        assert actual <= record.created_at <= session.execute(select(func.clock_timestamp())).scalar_one()
+        assert idempotency.claim_key(other, key, "42", request_hash, scope) is None
+        with pytest.raises(HTTPException) as conflict:
+            idempotency.reserve_key(other, Response(), key, request_hash, scope, "42")
+        assert conflict.value.status_code == 409
+        other.rollback()
+        record.created_at = actual - timedelta(minutes=10)
+        session.commit()
+        replacement, replay = idempotency.reserve_key(other, Response(), key, request_hash, scope, "42")
+        assert replacement and replacement != owner and replay is None
+        assert not idempotency.complete_key(session, key, owner, request_hash, scope, "42", {})
+        assert not idempotency.release_key(session, key, owner)
+        session.rollback()
+        assert idempotency.complete_key(other, key, replacement, request_hash, scope, "42", {"ticket": {}})
+        assert idempotency.sweep_expired(other) == 0
+        session.expire_all()
+        record = session.get(db.IdempotencyRecord, key)
+        assert record.owner_token == replacement and json.loads(record.response_json)["state"] == "completed"
+        assert actual <= record.created_at <= session.execute(select(func.clock_timestamp())).scalar_one()

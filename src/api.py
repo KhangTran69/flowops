@@ -30,6 +30,7 @@ from src import (
     db,
     idempotency,
     jobs,
+    lease_clock,
     metrics,
     scheduler,
     ui_session,
@@ -317,7 +318,7 @@ def metrics_endpoint(
     expired_deliveries = session.scalar(select(func.count()).select_from(db.NotificationOutboxRecord).where(
         db.NotificationOutboxRecord.status == "pending",
         db.NotificationOutboxRecord.lease_owner_token.is_not(None),
-        db.NotificationOutboxRecord.lease_expires_at <= db.utcnow(),
+        db.NotificationOutboxRecord.lease_expires_at <= lease_clock.sample(session),
     )) or 0
     lines.extend([
         "# HELP flowops_notification_expired_leases Pending deliveries with expired ownership",

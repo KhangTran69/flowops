@@ -25,7 +25,7 @@ from typing import Any
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
-from src import db
+from src import db, lease_clock
 
 VALID_TARGET_TYPES = ("onboarding_request", "offboarding_request", "ticket")
 VALID_SCHEDULE_KINDS = ("webhook", "interval", "daily")
@@ -263,6 +263,8 @@ def lease_trigger(
     session: Session,
     trigger_key: str,
     lease_duration_seconds: int = 60,
+    *,
+    now: datetime | None = None,
 ) -> str | None:
     """Atomically acquire a lease on a trigger to prevent double-firing.
 
@@ -272,7 +274,7 @@ def lease_trigger(
     if trigger is None or not trigger.active:
         return None
 
-    now = db.utcnow()
+    now = lease_clock.sample(session, now)
     lease_expires = trigger.last_fired_at or trigger.created_at
     if lease_expires.tzinfo is None:
         lease_expires = lease_expires.replace(tzinfo=timezone.utc)
@@ -332,7 +334,7 @@ def record_delivery(
         status=status,
         request_id=request_id,
         error=error,
-        received_at=db.utcnow(),
+        received_at=lease_clock.sample(session),
     )
     session.add(delivery)
     session.flush()
@@ -352,7 +354,7 @@ def update_delivery(
         delivery.request_id = request_id
     if error is not None:
         delivery.error = error
-    delivery.processed_at = db.utcnow()
+    delivery.processed_at = lease_clock.sample(session)
     session.flush()
 
 
@@ -440,8 +442,7 @@ def tick_scheduler(
     commit=False to group the leases with related work in the caller's
     transaction.
     """
-    if now is None:
-        now = db.utcnow()
+    now = lease_clock.sample(session, now)
 
     triggers = session.execute(
         select(db.TriggerRecord).where(
@@ -460,7 +461,7 @@ def tick_scheduler(
         if trigger.schedule_kind == "daily" and not is_due_daily(trigger, now):
             continue
 
-        token = lease_trigger(session, trigger.key)
+        token = lease_trigger(session, trigger.key, now=now)
         if token is None:
             continue
 

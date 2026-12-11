@@ -15,7 +15,7 @@ from typing import Any
 from sqlalchemy import and_, or_, select, update
 from sqlalchemy.orm import Session
 
-from src import db
+from src import db, lease_clock
 
 JOB_ONBOARDING_ITEM = "onboarding.item.execute"
 JOB_TRIGGER_EXECUTE = "trigger.execute"
@@ -58,6 +58,7 @@ def enqueue_job(
         ).scalar_one_or_none()
         if existing is not None:
             return existing
+    at = lease_clock.sample(session)
     job = db.WorkflowJobRecord(
         job_type=job_type,
         payload_json=json.dumps(payload, separators=(",", ":")),
@@ -65,7 +66,9 @@ def enqueue_job(
         status="queued",
         attempts=0,
         max_attempts=max(1, max_attempts),
-        available_at=db.utcnow(),
+        available_at=at,
+        created_at=at,
+        updated_at=at,
         resource_type=resource_type,
         resource_id=resource_id,
         label=label,
@@ -98,8 +101,9 @@ def claim_job(
     candidate_limit: int = 10,
 ) -> db.WorkflowJobRecord | None:
     """Atomically claim the oldest due job for this worker."""
-    use_wall_clock = now is None
-    now = now or db.utcnow()
+    use_live_clock = now is None
+    postgres = session.get_bind().dialect.name == "postgresql"
+    now = lease_clock.sample(session, now)
     token = uuid.uuid4().hex
     table = db.WorkflowJobRecord
     candidate_query = (
@@ -108,7 +112,7 @@ def claim_job(
         .order_by(table.available_at, table.id)
         .limit(candidate_limit)
     )
-    if session.get_bind().dialect.name == "postgresql":
+    if postgres:
         # PostgreSQL locks every selected candidate until commit. A worker
         # claims only one job; locking a batch hides unrelated due work from
         # competing workers and can exhaust a bounded drain with false empties.
@@ -116,6 +120,9 @@ def claim_job(
     candidate_ids = session.execute(candidate_query).scalars().all()
 
     for job_id in candidate_ids:
+        if postgres and use_live_clock:
+            # The candidate row is locked; refresh time before writing its lease.
+            now = lease_clock.sample(session)
         result = session.execute(
             update(table).execution_options(synchronize_session=False)
             .where(and_(table.id == job_id, _claimable(now), table.attempts < table.max_attempts))
@@ -132,7 +139,7 @@ def claim_job(
             session.expire_all()
             # The commit releases the row lock. Never return a replacement
             # owner's token if takeover or terminalization won before reload.
-            checked_at = db.utcnow() if use_wall_clock else now
+            checked_at = lease_clock.sample(session) if use_live_clock else now
             return session.execute(select(table).where(
                 table.id == job_id, table.status == "running",
                 table.lease_owner_token == token, table.lease_expires_at > checked_at,
@@ -149,15 +156,20 @@ def reap_exhausted_job(session: Session, *, now: datetime | None = None) -> db.W
 
     The caller must commit the job and associated ledger updates together.
     """
-    now = now or db.utcnow()
+    use_live_clock = now is None
+    postgres = session.get_bind().dialect.name == "postgresql"
+    now = lease_clock.sample(session, now)
     table = db.WorkflowJobRecord
     condition = and_(_claimable(now), table.attempts >= table.max_attempts)
     query = select(table.id).where(condition).order_by(table.available_at, table.id).limit(1)
-    if session.get_bind().dialect.name == "postgresql":
+    if postgres:
         query = query.with_for_update(skip_locked=True)
     job_id = session.execute(query).scalar_one_or_none()
     if job_id is None:
         return None
+    if postgres and use_live_clock:
+        now = lease_clock.sample(session)
+        condition = and_(_claimable(now), table.attempts >= table.max_attempts)
     result = session.execute(update(table).execution_options(synchronize_session=False)
         .where(table.id == job_id, condition)
         .values(status="failed", last_error=EXHAUSTED_LEASE_ERROR,
@@ -176,7 +188,7 @@ def heartbeat_job(
     now: datetime | None = None,
 ) -> bool:
     """Extend a running job lease only while this worker still owns it."""
-    now = now or db.utcnow()
+    now = lease_clock.after_row_lock(session, db.WorkflowJobRecord.id, job_id, now)
     table = db.WorkflowJobRecord
     result = session.execute(
         update(table).execution_options(synchronize_session=False)
@@ -205,7 +217,7 @@ def complete_job(
     now: datetime | None = None,
 ) -> bool:
     """Mark a job succeeded only if this worker still owns the lease."""
-    now = now or db.utcnow()
+    now = lease_clock.after_row_lock(session, db.WorkflowJobRecord.id, job_id, now)
     table = db.WorkflowJobRecord
     outcome = session.execute(
         update(table).execution_options(synchronize_session=False)
@@ -245,7 +257,7 @@ def fail_job(
     Returns the resulting status, or ``None`` if this worker no longer owns the
     job (for example after a stale-lease takeover).
     """
-    now = now or db.utcnow()
+    now = lease_clock.after_row_lock(session, db.WorkflowJobRecord.id, job_id, now)
     table = db.WorkflowJobRecord
     job = session.get(table, job_id)
     if job is None or job.lease_owner_token != owner_token or job.status != "running":
@@ -291,7 +303,7 @@ def retry_failed_job(
     session: Session, job_id: int, *, now: datetime | None = None
 ) -> bool:
     """Operator action: return a failed job to the queue with a fresh budget."""
-    now = now or db.utcnow()
+    now = lease_clock.after_row_lock(session, db.WorkflowJobRecord.id, job_id, now)
     table = db.WorkflowJobRecord
     result = session.execute(
         update(table).execution_options(synchronize_session=False)
@@ -315,7 +327,7 @@ def cancel_job(
     session: Session, job_id: int, *, now: datetime | None = None
 ) -> bool:
     """Operator action: cancel a job that has not started yet."""
-    now = now or db.utcnow()
+    now = lease_clock.after_row_lock(session, db.WorkflowJobRecord.id, job_id, now)
     table = db.WorkflowJobRecord
     result = session.execute(
         update(table).execution_options(synchronize_session=False)

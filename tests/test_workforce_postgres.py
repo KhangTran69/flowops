@@ -5,7 +5,7 @@ from threading import Barrier
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from src import api, db
 from src.auth import Actor
@@ -303,3 +303,48 @@ def test_postgres_legacy_callback_first_row_is_not_dispatched(workforce, monkeyp
     with db.SessionLocal() as session:
         row = session.execute(select(db.WorkforceAutomationEventRecord)).scalar_one()
         assert row.delivery_status == "DELIVERED" and row.delivered_at is not None
+
+@pytest.mark.parametrize("skew_hours", [-6, 6])
+def test_workforce_delivery_retry_uses_database_clock(workforce, monkeypatch, skew_hours):
+    from datetime import timedelta
+
+    from src import workforce_worker
+
+    client, _ = workforce
+    with db.SessionLocal() as session:
+        actual = session.execute(select(func.clock_timestamp())).scalar_one()
+        monkeypatch.setattr(db, "utcnow", lambda: actual + timedelta(hours=skew_hours))
+        claimed = workforce_worker._claim(session)
+        assert claimed is not None and claimed[4] == 1
+        event = session.get(db.WorkforceAutomationEventRecord, claimed[0])
+        assert actual < event.lease_until <= session.execute(select(func.clock_timestamp())).scalar_one() + timedelta(seconds=60)
+        with db.SessionLocal() as other:
+            assert workforce_worker._claim(other) is None
+        assert client.post(f"/workforce/automation/events/{claimed[1]}/simulate").status_code == 409
+        event.lease_until = actual - timedelta(seconds=1)
+        session.commit()
+    monkeypatch.setenv("FLOWOPS_AUTOMATION_ADAPTER", "n8n")
+    monkeypatch.setenv("FLOWOPS_N8N_WEBHOOK_URL", "https://n8n.example.test/webhook")
+    monkeypatch.setenv("FLOWOPS_N8N_WEBHOOK_SECRET", "synthetic-webhook-key")
+
+    def fail(*args, **kwargs):
+        raise workforce_worker.requests.Timeout("synthetic timeout")
+
+    monkeypatch.setattr(workforce_worker.requests, "post", fail)
+    result = workforce_worker.run_once()
+    assert result is not None and result["attempts"] == 2 and result["status"] == "PENDING"
+    with db.SessionLocal() as session:
+        event = session.get(db.WorkforceAutomationEventRecord, claimed[0])
+        now = session.execute(select(func.clock_timestamp())).scalar_one()
+        assert now < event.next_attempt_at <= now + timedelta(seconds=4)
+        assert event.lease_token is None and event.lease_until is None
+        assert workforce_worker._claim(session) is None
+        event.next_attempt_at = actual - timedelta(seconds=1)
+        session.commit()
+    monkeypatch.setenv("FLOWOPS_AUTOMATION_ADAPTER", "simulated")
+    result = workforce_worker.run_once()
+    assert result is not None and result["status"] == "DELIVERED"
+    with db.SessionLocal() as session:
+        event = session.get(db.WorkforceAutomationEventRecord, claimed[0])
+        assert actual <= event.delivered_at <= session.execute(select(func.clock_timestamp())).scalar_one()
+        assert event.attempts == 3 and event.workflow_status == "SUCCEEDED"

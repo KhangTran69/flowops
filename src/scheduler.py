@@ -16,10 +16,10 @@ from collections.abc import Iterable, Sequence
 from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import and_, or_, select, update
+from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.orm import Session
 
-from src import db, jobs, payloads, timers, triggers, workflow
+from src import db, jobs, lease_clock, payloads, timers, triggers, workflow
 
 RUN_STATUSES = ("pending", "running", "paused", "cancelled", "completed", "failed")
 ACTIVE_STEP_STATUSES = ("scheduled", "running")
@@ -46,8 +46,12 @@ def lease_seconds_default() -> int:
     return _env_int("FLOWOPS_DAG_LEASE_SECONDS", DEFAULT_LEASE_SECONDS)
 
 
-def _now(value: datetime | None = None) -> datetime:
-    return value or db.utcnow()
+def _claimable_run(at: datetime):
+    table = db.WorkflowRunRecord
+    return and_(
+        table.status == "running",
+        or_(table.lease_owner_token.is_(None), table.lease_expires_at.is_(None), table.lease_expires_at < at),
+    )
 
 
 def _events(session: Session, run_id: int, event_type: str, payload: dict[str, Any], step_run_id: int | None = None) -> None:
@@ -107,7 +111,7 @@ def start_run(
         request_id=request_id,
         status="running",
         max_parallel=max_parallel or max_parallel_default(),
-        started_at=_now(now),
+        started_at=lease_clock.sample(session, now),
     )
     session.add(run)
     session.flush()
@@ -126,13 +130,11 @@ def claim_run(
     lease_seconds: int | None = None,
 ) -> db.WorkflowRunRecord | None:
     """Atomically claim a due run lease; returns None if another tick owns it."""
-    at = _now(now)
+    at = lease_clock.sample(session, now)
+    live_postgres = now is None and session.get_bind().dialect.name == "postgresql"
     token = f"{worker_id}:{uuid.uuid4().hex[:16]}"
     table = db.WorkflowRunRecord
-    claimable = and_(
-        table.status == "running",
-        or_(table.lease_owner_token.is_(None), table.lease_expires_at.is_(None), table.lease_expires_at < at),
-    )
+    claimable = _claimable_run(at)
     if run_id is not None:
         candidate_ids = [run_id]
     else:
@@ -140,6 +142,16 @@ def claim_run(
             select(table.id).where(claimable).order_by(table.id).limit(10)
         ).scalars().all()
     for candidate in candidate_ids:
+        if live_postgres:
+            # A candidate may have been claimed while we were waiting for its
+            # row lock. Lock only an eligible row, then refresh the shared clock.
+            locked = session.execute(
+                select(table.id).where(table.id == candidate, claimable).with_for_update()
+            ).scalar_one_or_none()
+            if locked is None:
+                continue
+            at = lease_clock.sample(session)
+            claimable = _claimable_run(at)
         result = session.execute(
             update(table)
             .execution_options(synchronize_session=False)
@@ -230,12 +242,11 @@ def tick(
     commit: bool = True,
 ) -> db.WorkflowRunRecord | None:
     """Claim one run and enqueue every currently ready step."""
-    at = _now(now)
     run = claim_run(
         session,
         run_id=run_id,
         worker_id=worker_id,
-        now=at,
+        now=now,
         lease_seconds=lease_seconds,
     )
     if run is None:
@@ -244,6 +255,7 @@ def tick(
             session.rollback()
         return None
     TICK_COUNTS["claimed"] += 1
+    at = lease_clock.sample(session, now)
     request = session.get(db.OnboardingRequestRecord, run.request_id)
     items = session.execute(
         select(db.ChecklistItemRecord).where(
@@ -355,7 +367,7 @@ def advance_from_job(
             or step_run.job_id != job.id or step_run.status not in ACTIVE_STEP_STATUSES
             or run.status in {"cancelled", "completed", "failed"}):
         return None
-    at = _now(now)
+    at = lease_clock.sample(session, now)
     step_run.status = "succeeded" if success else "failed"
     step_run.completed_at = at
     step_run.started_at = step_run.started_at or at
@@ -379,7 +391,7 @@ def advance_from_job(
         "scheduler",
     )
     session.flush()
-    return tick(session, run.id, now=at, worker_id="event", commit=False)
+    return tick(session, run.id, now=now, worker_id="event", commit=False)
 
 
 def _locked_run(session: Session, run_id: int) -> db.WorkflowRunRecord | None:
@@ -419,7 +431,7 @@ def cancel_run(session: Session, run_id: int, actor_subject: str, now: datetime 
     if run.status in TERMINAL_RUN_STATUSES:
         return run
     run.status = "cancelled"
-    run.completed_at = _now(now)
+    run.completed_at = lease_clock.sample(session, now)
     step_runs = session.execute(
         select(db.WorkflowStepRunRecord).where(db.WorkflowStepRunRecord.run_id == run.id)
     ).scalars().all()
@@ -436,15 +448,36 @@ def cancel_run(session: Session, run_id: int, actor_subject: str, now: datetime 
     return run
 
 
+SWEEP_PAGE_SIZE = 100
+
+
 def tick_all(*, now: datetime | None = None, worker_id: str = "scheduler") -> list[db.WorkflowRunRecord]:
     session = db.SessionLocal()
     try:
         claimed: list[db.WorkflowRunRecord] = []
-        while True:
-            run = tick(session, now=now, worker_id=worker_id)
-            if run is None:
+        # A tick releases its lease even when a run is waiting for approval
+        # or a queued job. Visit each existing run at most once per sweep,
+        # including when another scheduler owns an earlier run.
+        table = db.WorkflowRunRecord
+        upper = session.scalar(select(func.max(table.id)).where(table.status == "running"))
+        cursor = 0
+        while upper is not None and cursor < upper:
+            ids = session.scalars(
+                select(table.id)
+                .where(table.status == "running", table.id > cursor, table.id <= upper)
+                .order_by(table.id)
+                .limit(SWEEP_PAGE_SIZE)
+            ).all()
+            if not ids:
                 break
-            claimed.append(run)
+            cursor = ids[-1]
+            for run_id in ids:
+                run = tick(session, run_id=run_id, now=now, worker_id=worker_id)
+                if run is not None:
+                    # Later ticks expire or roll back the session's records.
+                    # Keep returned snapshots readable after the sweep closes.
+                    session.expunge(run)
+                    claimed.append(run)
 
         # Tick trigger scheduler
         from src import jobs

@@ -59,7 +59,7 @@ from sqlalchemy import or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from src import db, expressions, scheduler
+from src import db, expressions, lease_clock, outbox, scheduler
 from src.deps import _new_run_id
 from src.schemas import OnboardingRequestIn
 
@@ -964,15 +964,10 @@ def _fire_notify(
         "tenant": event.tenant_key,
         "payload": event.payload,
     }
-    session.add(
-        db.NotificationOutboxRecord(
-            url=url,
-            payload_json=json.dumps(payload, separators=(",", ":")),
-            ticket_id=None,
-            status="pending",
-            attempts=0,
-            last_error=None,
-        )
+    outbox.enqueue_delivery(
+        session,
+        url=url,
+        payload_json=json.dumps(payload, separators=(",", ":")),
     )
     db.log_execution(
         session,
@@ -1200,11 +1195,11 @@ def poll_all_connectors(
     recorded in the execution log for the operator console and push the
     connector's next attempt back exponentially.
     """
-    at = _as_utc(now or datetime.now(timezone.utc))
     count = 0
     session = db.SessionLocal()
     try:
         db._ensure_tables()
+        at = _as_utc(lease_clock.sample(session, now))
         query = select(db.ConnectorRecord).where(
             db.ConnectorRecord.enabled.is_(True),
             db.ConnectorRecord.kind == "polling",
@@ -1232,7 +1227,10 @@ def poll_all_connectors(
             if session.get_bind().dialect.name == "postgresql":
                 query = query.with_for_update(skip_locked=True)
             record = session.execute(query).scalar_one_or_none()
-            if record is None or (only_due and not connector_due(record, at)):
+            if record is None:
+                continue
+            at = _as_utc(lease_clock.sample(session, now))
+            if only_due and not connector_due(record, at):
                 continue
             try:
                 with session.begin_nested():
@@ -1272,7 +1270,7 @@ def poll_all_connectors(
                     state["failures"] = min(32, state["failures"] + 1) if failed else 0
                     state["last_batch"] = len(events)
                     record.cursor_json = json.dumps(state)
-                    record.last_polled_at = at
+                    record.last_polled_at = _as_utc(lease_clock.sample(session, now))
                 session.commit()
                 count += ingested
             except Exception as error:
@@ -1280,7 +1278,7 @@ def poll_all_connectors(
                 # failure/backoff state has been persisted.
                 state = _poll_state(record)
                 state["failures"] = min(32, state["failures"] + 1)
-                record.last_polled_at = at
+                record.last_polled_at = _as_utc(lease_clock.sample(session, now))
                 record.cursor_json = json.dumps(state)
                 db.log_execution(
                     session, run_id=_new_run_id(), action="connector.poll_failed",

@@ -15,7 +15,7 @@ import requests
 from sqlalchemy import or_, select, update
 from sqlalchemy.exc import OperationalError
 
-from src import db
+from src import db, lease_clock
 
 MAX_ATTEMPTS = 5
 LEASE_SECONDS = 60
@@ -31,7 +31,7 @@ def _safe_error(value: str | None) -> str | None:
 
 
 def _claim(session):
-    now = db.utcnow()
+    now = lease_clock.sample(session)
     candidate = session.execute(select(db.WorkforceAutomationEventRecord).where(
         db.WorkforceAutomationEventRecord.delivery_status == "PENDING",
         db.WorkforceAutomationEventRecord.next_attempt_at <= now,
@@ -40,6 +40,7 @@ def _claim(session):
     ).order_by(db.WorkforceAutomationEventRecord.created_at).limit(1).with_for_update(skip_locked=True)).scalar_one_or_none()
     if candidate is None:
         return None
+    now = lease_clock.sample(session)
     if candidate.workflow_status in {"SUCCEEDED", "FAILED"}:
         # Reconcile legacy callback-first rows without sending again. The
         # conditional update also protects the development SQLite path.
@@ -84,24 +85,31 @@ def _claim(session):
     if result.rowcount != 1:
         session.rollback()
         return None
+    event_row_id, event_id, payload_json = candidate.id, candidate.event_id, candidate.payload_json
     session.commit()
-    return candidate.id, candidate.event_id, candidate.payload_json, lease_token, attempt_number
+    # The commit releases the row lock; do not adopt another owner's payload.
+    if session.execute(select(db.WorkforceAutomationEventRecord.id).where(
+        *_active_claim(session, event_row_id, lease_token),
+    )).scalar_one_or_none() is None:
+        return None
+    return event_row_id, event_id, payload_json, lease_token, attempt_number
 
 
-def _active_claim(event_row_id, lease_token, *, remaining: float = 0):
+def _active_claim(session, event_row_id, lease_token, *, remaining: float = 0, now=None):
     record = db.WorkforceAutomationEventRecord
     return (
         record.id == event_row_id,
         record.delivery_status == "PENDING",
         record.lease_token == lease_token,
-        record.lease_until > db.utcnow() + timedelta(seconds=remaining),
+        record.lease_until > lease_clock.sample(session, now) + timedelta(seconds=remaining),
     )
 
 
 def _finish_without_delivery(session, event_row_id, event_id, lease_token, **values):
     """Do not overwrite cancellation or a new owner during preflight."""
+    now = lease_clock.after_row_lock(session, db.WorkforceAutomationEventRecord.id, event_row_id)
     updated = session.execute(update(db.WorkforceAutomationEventRecord).where(
-        *_active_claim(event_row_id, lease_token),
+        *_active_claim(session, event_row_id, lease_token, now=now),
     ).values(lease_until=None, lease_token=None, **values).execution_options(synchronize_session=False))
     if updated.rowcount != 1:
         session.rollback()
@@ -135,7 +143,7 @@ def run_once(*, timeout: float = 10.0) -> dict | None:
         if event.delivery_status == "CANCELLED":
             return {"event_id": event_id, "status": "CANCELLED"}
         if session.execute(select(db.WorkforceAutomationEventRecord.id).where(
-            *_active_claim(event_row_id, lease_token),
+            *_active_claim(session, event_row_id, lease_token),
         )).scalar_one_or_none() is None:
             return {"event_id": event_id, "status": "lease_lost"}
         if request is None or request.tenant_key != event.tenant_key:
@@ -155,7 +163,7 @@ def run_once(*, timeout: float = 10.0) -> dict | None:
         # Recheck immediately before leaving the database boundary. An HTTP
         # request can still race cancellation or overrun its nominal timeout.
         if session.execute(select(db.WorkforceAutomationEventRecord.id).where(
-            *_active_claim(event_row_id, lease_token, remaining=timeout if mode == "n8n" else 0),
+            *_active_claim(session, event_row_id, lease_token, remaining=timeout if mode == "n8n" else 0),
         )).scalar_one_or_none() is None:
             return {"event_id": event_id, "status": "lease_lost"}
     finally:
@@ -194,7 +202,7 @@ def run_once(*, timeout: float = 10.0) -> dict | None:
             return {"event_id": event_id, "status": "lease_lost"}
         if event.workflow_status in {"SUCCEEDED", "FAILED"} and mode == "simulated":
             success = True
-        now = db.utcnow()
+        now = lease_clock.sample(session)
         next_status = "DELIVERED" if success else ("FAILED" if attempt_number >= MAX_ATTEMPTS else "PENDING")
         values = {
             "attempts": attempt_number,
