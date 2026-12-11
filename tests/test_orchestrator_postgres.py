@@ -100,3 +100,58 @@ def test_concurrent_start_and_control_replay(client):
         assert session.query(db.ExecutionLogRecord).filter_by(action="workflow.run.paused").count() == 1
     finally:
         session.close()
+
+
+def test_postgres_sweep_skips_leased_run_and_visits_later_waiting_run(client, monkeypatch):
+    from src.services import connectors
+
+    with db.SessionLocal() as session:
+        now = db.utcnow()
+        ids = []
+        for index in range(3):
+            request = db.OnboardingRequestRecord(
+                request_type="onboarding",
+                employee_name=f"Sweep {index}",
+                employee_email=f"sweep-{index}@example.test",
+                department="IT",
+                requester_id=7,
+            )
+            session.add(request)
+            session.flush()
+            session.add(db.ChecklistItemRecord(
+                request_id=request.id, step="Gated", step_key="gated",
+                queue="it", requires_approval=True, status="pending", action="none",
+            ))
+            session.flush()
+            ids.append(scheduler.start_run(session, request.id, now=now).id)
+        held = session.get(db.WorkflowRunRecord, ids[1])
+        held.lease_owner_token = "another-scheduler"
+        held.lease_expires_at = now + timedelta(minutes=5)
+        session.commit()
+
+        real_tick = scheduler.tick
+        seen = []
+
+        def once_per_run(session, run_id=None, **kwargs):
+            assert run_id is not None and run_id not in seen
+            seen.append(run_id)
+            return real_tick(session, run_id=run_id, **kwargs)
+
+        monkeypatch.setattr(scheduler, "tick", once_per_run)
+        monkeypatch.setattr(scheduler, "SWEEP_PAGE_SIZE", 1)
+        polls = []
+
+        def fake_poll(*, now=None):
+            polls.append(now)
+            return 0
+
+        monkeypatch.setattr(connectors, "poll_all_connectors", fake_poll)
+        advanced = scheduler.tick_all(now=now)
+        assert seen == ids
+        assert [(run.id, run.status) for run in advanced] == [
+            (ids[0], "running"), (ids[2], "running"),
+        ]
+        assert polls == [now]
+        session.refresh(held)
+        assert held.lease_owner_token == "another-scheduler"
+        assert session.query(db.WorkflowJobRecord).count() == 0
