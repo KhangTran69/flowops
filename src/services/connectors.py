@@ -613,7 +613,7 @@ def validate_connector_config(
             raise ValueError("Incremental polling requires track_updates=true and provider_timezone=UTC.")
         if connector_type == "jira":
             jql = config.get("jql")
-            if not isinstance(jql, str) or not jql.strip() or re.search(r"\\border\\s+by\\b", jql, re.IGNORECASE):
+            if not isinstance(jql, str) or not jql.strip() or re.search(r"\border\s+by\b", jql, re.IGNORECASE):
                 raise ValueError("Incremental Jira JQL must be a nonempty filter without ORDER BY.")
     for key in CONNECTOR_SECRET_SUFFIXES.get(connector_type, {}):
         expected = _connector_secret_env_name(connector_type, key, tenant_key)
