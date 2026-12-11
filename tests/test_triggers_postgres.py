@@ -221,3 +221,41 @@ def test_pg_schedule_clock_skew_cannot_advance_or_delay_trigger(pg_session, monk
     assert len(ticks) == 1
     assert actual <= trigger.last_fired_at <= pg_session.execute(select(func.clock_timestamp())).scalar_one()
     assert triggers.tick_scheduler(pg_session) == []
+
+def test_pg_concurrent_signed_webhook_reserves_one_delivery_and_job(pg_session, monkeypatch):
+    import hashlib
+    import hmac
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    from fastapi.testclient import TestClient
+
+    from src import api
+
+    source = _create_event_source(pg_session)
+    trigger = _create_trigger(pg_session)
+    payload = b'{"event_id":"concurrent-receipt","data":{"name":"Synthetic"}}'
+    timestamp = str(int(time.time()))
+    signature = hmac.new(source.secret.encode(), timestamp.encode() + b"." + payload, hashlib.sha256).hexdigest()
+    headers = {"X-FlowOps-Timestamp": timestamp, "X-FlowOps-Signature": "sha256=" + signature}
+    path = f"/webhooks/triggers/{trigger.key}"
+    pg_session.rollback()
+    gate = Barrier(2)
+    original = triggers.verify_signature
+
+    def synchronized_verify(*args, **kwargs):
+        valid = original(*args, **kwargs)
+        gate.wait(timeout=10)
+        return valid
+
+    monkeypatch.setattr(triggers, "verify_signature", synchronized_verify)
+    with TestClient(api.app) as client, ThreadPoolExecutor(max_workers=2) as pool:
+        replies = list(pool.map(lambda _: client.post(path, content=payload, headers=headers), range(2)))
+    assert all(reply.status_code == 200 for reply in replies), [reply.text for reply in replies]
+    assert sorted(reply.json()["status"] for reply in replies) == ["queued", "replayed"]
+    assert len({reply.json()["delivery_id"] for reply in replies}) == 1
+    with db.SessionLocal() as session:
+        assert session.query(db.TriggerDeliveryRecord).count() == 1
+        assert session.query(db.WorkflowJobRecord).filter_by(job_type=jobs.JOB_TRIGGER_EXECUTE).count() == 1
+        assert session.query(db.ExecutionLogRecord).filter_by(action="trigger.delivery.received").count() == 1

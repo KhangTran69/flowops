@@ -663,3 +663,47 @@ def test_event_source_crud_api(client, session):
     list_resp = client.get("/event-sources")
     assert list_resp.status_code == 200
     assert len(list_resp.json()) == 1
+
+def test_webhook_enqueue_failure_rolls_back_receipt(client, session, monkeypatch):
+    source = _create_event_source(session)
+    trigger = _create_trigger(session, source_key=source.key)
+    payload = b'{"event_id":"atomic-receipt","data":{"name":"Synthetic"}}'
+    timestamp = str(int(time.time()))
+    signature = hmac.new(source.secret.encode(), timestamp.encode() + b"." + payload, hashlib.sha256).hexdigest()
+    headers = {"X-FlowOps-Timestamp": timestamp, "X-FlowOps-Signature": "sha256=" + signature}
+    path = f"/webhooks/triggers/{trigger.key}"
+
+    real_enqueue = jobs.enqueue_job
+
+    def fail_enqueue(*args, **kwargs):
+        raise RuntimeError("synthetic enqueue failure")
+
+    monkeypatch.setattr(jobs, "enqueue_job", fail_enqueue)
+    with pytest.raises(RuntimeError, match="synthetic enqueue failure"):
+        client.post(path, content=payload, headers=headers)
+    session.expire_all()
+    assert session.query(db.TriggerDeliveryRecord).count() == 0
+    assert session.query(db.WorkflowJobRecord).count() == 0
+    session.rollback()
+
+    monkeypatch.setattr(jobs, "enqueue_job", real_enqueue)
+    first = client.post(path, content=payload, headers=headers)
+    replay = client.post(path, content=payload, headers=headers)
+    assert first.status_code == replay.status_code == 200
+    assert first.json()["status"] == "queued" and replay.json()["status"] == "replayed"
+    assert first.json()["delivery_id"] == replay.json()["delivery_id"]
+    assert session.query(db.TriggerDeliveryRecord).count() == 1
+    assert session.query(db.WorkflowJobRecord).count() == 1
+
+
+def test_scheduler_does_not_enqueue_existing_delivery(session, monkeypatch):
+    source = _create_event_source(session)
+    trigger = _create_trigger(session, source_key=source.key)
+    stamp = db.utcnow()
+    tick = triggers.ScheduledTick(trigger.key, "existing-receipt", stamp)
+    triggers.record_delivery(session, trigger.key, tick.event_id, {}, status="succeeded")
+    session.commit()
+    monkeypatch.setattr(triggers, "tick_scheduler", lambda *a, **kw: [tick])
+    scheduler.tick_all(now=stamp)
+    assert session.query(db.TriggerDeliveryRecord).count() == 1
+    assert session.query(db.WorkflowJobRecord).count() == 0
