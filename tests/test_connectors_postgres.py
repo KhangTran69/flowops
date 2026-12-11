@@ -181,3 +181,48 @@ def test_postgres_config_edit_waits_for_poll_and_resets_checkpoint(database, mon
         assert calls == [None]
     finally:
         api.app.dependency_overrides.pop(_actor_from_header, None)
+
+@pytest.mark.parametrize("skew_hours", [-6, 6])
+def test_postgres_connector_poll_backoff_uses_database_clock(database, monkeypatch, skew_hours):
+    import json
+    from datetime import datetime, timedelta
+
+    from sqlalchemy import func
+
+    with db.SessionLocal() as session:
+        actual = session.execute(select(func.clock_timestamp())).scalar_one()
+        record = db.ConnectorRecord(name="Clock test", connector_type="jira", kind="polling",
+            enabled=True, config_json="{}", last_polled_at=actual)
+        session.add(record)
+        session.commit()
+        record_id = record.id
+    monkeypatch.setattr(db, "utcnow", lambda: actual + timedelta(hours=skew_hours))
+
+    class SkewedClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return actual + timedelta(hours=skew_hours)
+
+    monkeypatch.setattr(connectors, "datetime", SkewedClock)
+    calls = []
+
+    class Failing:
+        def fetch_events(self, session):
+            calls.append(1)
+            raise RuntimeError("synthetic failure")
+
+    monkeypatch.setattr(connectors, "build_connector", lambda *args, **kwargs: Failing())
+    assert connectors.poll_all_connectors() == 0
+    assert calls == []
+    with db.SessionLocal() as session:
+        record = session.get(db.ConnectorRecord, record_id)
+        record.last_polled_at = actual - timedelta(days=1)
+        session.commit()
+    assert connectors.poll_all_connectors() == 0
+    assert calls == [1]
+    with db.SessionLocal() as session:
+        record = session.get(db.ConnectorRecord, record_id)
+        assert actual <= record.last_polled_at <= session.execute(select(func.clock_timestamp())).scalar_one()
+        assert json.loads(record.cursor_json)["failures"] == 1
+    assert connectors.poll_all_connectors() == 0
+    assert calls == [1]
