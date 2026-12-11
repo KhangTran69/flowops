@@ -325,7 +325,9 @@ def test_incremental_window_is_frozen_and_never_moves_backwards():
 def test_incremental_config_requires_explicit_safe_provider_settings(config, message):
     base = {"base_url": "https://j.example", "email": "e", "api_token_env": "FLOWOPS_CONNECTOR_JIRA_API_TOKEN", "jql": "project=OPS"}
     with pytest.raises(ValueError, match=message):
-        connectors.validate_connector_config("jira", {**base, **config}, environ={"FLOWOPS_CONNECTOR_ALLOWED_HOSTS_JSON": '{"*":["j.example"]}'})
+        connectors.validate_connector_config(
+            "jira", {**base, **config}, environ={"FLOWOPS_CONNECTOR_ALLOWED_HOSTS_JSON": '{"*":["j.example"]}'},
+        )
 
 
 def test_incremental_provider_queries_and_response_bounds(monkeypatch):
