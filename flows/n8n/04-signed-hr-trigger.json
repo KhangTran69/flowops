@@ -1,0 +1,210 @@
+{
+  "name": "FlowOps - authenticated signed HR trigger",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "flowops-signed-new-hire",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "b1b2c3d4-0004-4000-8000-000000000001",
+      "name": "Authenticated HR webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "flowops-signed-new-hire",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "REPLACE_ME",
+          "name": "HR bridge ingress credential"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const value = $input.first().json.body;\nif (!value || typeof value !== 'object' || Array.isArray(value) ||\n    Object.keys(value).sort().join(',') !== 'data,event_id' ||\n    typeof value.event_id !== 'string' || !/^[A-Za-z0-9._:-]{1,128}$/.test(value.event_id)) {\n  throw new Error('Invalid stable HR event envelope');\n}\nconst data = value.data;\nif (!data || typeof data !== 'object' || Array.isArray(data) ||\n    Object.keys(data).sort().join(',') !== 'department,email,name') {\n  throw new Error('Invalid HR event fields');\n}\nfor (const [key, limit] of [['name', 200], ['email', 255], ['department', 120]]) {\n  if (typeof data[key] !== 'string' || !data[key].trim() || [...data[key]].length > limit) {\n    throw new Error('Invalid HR event fields');\n  }\n}\nif (!/^[^\\s@]+@[^\\s@]+$/.test(data.email)) throw new Error('Invalid HR event email');\nconst rawBody = JSON.stringify(value);\nif (new TextEncoder().encode(rawBody).length > 32768) throw new Error('HR event exceeds size limit');\nconst timestamp = String(Math.floor(Date.now() / 1000));\nreturn [{json: {rawBody, timestamp, signedValue: timestamp + '.' + rawBody}}];"
+      },
+      "id": "b1b2c3d4-0004-4000-8000-000000000002",
+      "name": "Validate and encode",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "action": "hmac",
+        "type": "SHA256",
+        "value": "={{ $json.signedValue }}",
+        "dataPropertyName": "signature",
+        "encoding": "hex"
+      },
+      "id": "b1b2c3d4-0004-4000-8000-000000000003",
+      "name": "Sign exact bytes",
+      "type": "n8n-nodes-base.crypto",
+      "typeVersion": 2,
+      "position": [
+        480,
+        0
+      ],
+      "credentials": {
+        "crypto": {
+          "id": "REPLACE_ME",
+          "name": "FlowOps event-source signing credential"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://flowops.example.invalid/webhooks/triggers/bridge-new-hire",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-FlowOps-Timestamp",
+              "value": "={{ $('Validate and encode').first().json.timestamp }}"
+            },
+            {
+              "name": "X-FlowOps-Signature",
+              "value": "={{ 'sha256=' + $json.signature }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ $('Validate and encode').first().json.rawBody }}",
+        "options": {
+          "timeout": 15000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "id": "b1b2c3d4-0004-4000-8000-000000000004",
+      "name": "Send signed trigger",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        720,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const response = $input.first().json;\nconst body = response.body;\nconst status = response.statusCode;\nif (status === 200 && body && Number.isSafeInteger(body.delivery_id) && body.delivery_id > 0) {\n  if (body.status === 'queued' || (body.status === 'replayed' && ['queued','received','succeeded'].includes(body.delivery_status))) {\n    const result = {status: body.status, delivery_id: body.delivery_id};\n    if (body.status === 'replayed') result.delivery_status = body.delivery_status;\n    return [{json: {httpStatus: 202, result}}];\n  }\n  if (body.status === 'replayed' && ['failed','skipped'].includes(body.delivery_status)) {\n    return [{json: {httpStatus: 409, result: {error: 'Existing delivery requires operator reconciliation'}}}];\n  }\n}\nconst transient = [408,429,500,502,503,504].includes(status);\nreturn [{json: {httpStatus: transient ? 503 : 502, result: {error: 'FlowOps receipt not accepted', retryable: transient || status === 200}}}];"
+      },
+      "id": "b1b2c3d4-0004-4000-8000-000000000005",
+      "name": "Classify receipt",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        960,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json.result }}",
+        "options": {
+          "responseCode": "={{ $json.httpStatus }}"
+        }
+      },
+      "id": "b1b2c3d4-0004-4000-8000-000000000006",
+      "name": "Reply with receipt",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1200,
+        0
+      ]
+    }
+  ],
+  "connections": {
+    "Authenticated HR webhook": {
+      "main": [
+        [
+          {
+            "node": "Validate and encode",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate and encode": {
+      "main": [
+        [
+          {
+            "node": "Sign exact bytes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sign exact bytes": {
+      "main": [
+        [
+          {
+            "node": "Send signed trigger",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send signed trigger": {
+      "main": [
+        [
+          {
+            "node": "Classify receipt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Classify receipt": {
+      "main": [
+        [
+          {
+            "node": "Reply with receipt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataErrorExecution": "none",
+    "saveDataSuccessExecution": "none",
+    "saveExecutionProgress": false,
+    "saveManualExecutions": false
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": false
+  }
+}
