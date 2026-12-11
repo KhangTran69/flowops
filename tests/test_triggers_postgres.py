@@ -259,3 +259,32 @@ def test_pg_concurrent_signed_webhook_reserves_one_delivery_and_job(pg_session, 
         assert session.query(db.TriggerDeliveryRecord).count() == 1
         assert session.query(db.WorkflowJobRecord).filter_by(job_type=jobs.JOB_TRIGGER_EXECUTE).count() == 1
         assert session.query(db.ExecutionLogRecord).filter_by(action="trigger.delivery.received").count() == 1
+
+def test_pg_duplicate_trigger_jobs_serialize_on_receipt(pg_session):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    _create_event_source(pg_session)
+    _create_definition(pg_session)
+    trigger = _create_trigger(pg_session, definition_key="pg-test-def")
+    body = {"data": {"name": "Synthetic", "email": "synthetic@example.test", "department": "IT"}}
+    receipt = triggers.record_delivery(pg_session, trigger.key, "legacy-duplicate", body, status="queued")
+    payload = {"delivery_id": receipt.id, "trigger_key": trigger.key, "event_id": receipt.event_id, "event_payload": body}
+    for _ in range(2):
+        jobs.enqueue_job(pg_session, job_type=jobs.JOB_TRIGGER_EXECUTE, payload=payload)
+    pg_session.commit()
+    gate = Barrier(2)
+
+    def execute(index):
+        with db.SessionLocal() as session:
+            claimed = jobs.claim_job(session, f"legacy-{index}")
+            assert claimed is not None
+            gate.wait(timeout=10)
+            return worker._execute_job(session, claimed)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert list(pool.map(execute, range(2))) == ["succeeded", "succeeded"]
+    with db.SessionLocal() as session:
+        assert session.query(db.OnboardingRequestRecord).count() == 1
+        assert session.query(db.ExecutionLogRecord).filter_by(action="trigger.delivery.succeeded").count() == 1
+        assert session.query(db.WorkflowJobRecord).filter_by(status="succeeded").count() == 2

@@ -707,3 +707,21 @@ def test_scheduler_does_not_enqueue_existing_delivery(session, monkeypatch):
     scheduler.tick_all(now=stamp)
     assert session.query(db.TriggerDeliveryRecord).count() == 1
     assert session.query(db.WorkflowJobRecord).count() == 0
+
+def test_duplicate_trigger_job_reuses_committed_request(session, monkeypatch):
+    source = _create_event_source(session)
+    definition = _create_definition(session)
+    trigger = _create_trigger(session, source_key=source.key, definition_key=definition.key)
+    body = {"data": {"name": "Synthetic", "email": "synthetic@example.test", "department": "IT"}}
+    delivery = triggers.record_delivery(session, trigger.key, "legacy-duplicate", body, status="queued")
+    payload = {"delivery_id": delivery.id, "trigger_key": trigger.key, "event_id": delivery.event_id, "event_payload": body}
+    for _ in range(2):
+        jobs.enqueue_job(session, job_type=jobs.JOB_TRIGGER_EXECUTE, payload=payload)
+    session.commit()
+    monkeypatch.setattr(worker, "ACTION_ADAPTER", None)
+    for _ in range(2):
+        assert worker.run_once().status == "succeeded"
+    session.expire_all()
+    assert session.query(db.OnboardingRequestRecord).count() == 1
+    assert session.query(db.ExecutionLogRecord).filter_by(action="trigger.delivery.succeeded").count() == 1
+    assert session.get(db.TriggerDeliveryRecord, delivery.id).status == "succeeded"
