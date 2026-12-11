@@ -375,7 +375,6 @@ def test_incremental_provider_queries_and_response_bounds(monkeypatch):
 
 
 def test_incremental_poll_persists_window_until_all_pages_ingested(fresh_db, monkeypatch):
-    import json
 
     at = datetime(2026, 12, 12, 12, 8, tzinfo=timezone.utc)
     with db.SessionLocal() as session:
