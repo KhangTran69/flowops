@@ -42,6 +42,9 @@ def test_metrics_exposes_http_jobs_and_outbox(client):
     assert "flowops_http_requests_total" in body
     assert "flowops_workflow_jobs" in body
     assert "flowops_notification_outbox" in body
+    for kind in ("workflow_job", "scheduler_run", "workforce_delivery"):
+        assert f'flowops_expired_work_leases{{kind="{kind}"}} 0\n' in body
+    assert "flowops_overdue_sla_timers 0\n" in body
     assert "flowops_uptime_seconds" in body
     assert 'route="/tickets"' in body
 

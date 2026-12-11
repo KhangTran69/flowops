@@ -54,6 +54,47 @@ tests:
         exp_alerts: []
   - interval: 1m
     input_series:
+      - series: 'flowops_expired_work_leases{kind="workflow_job",instance="a"}'
+        values: '0 1+0x6 0+0x3'
+      - series: 'flowops_expired_work_leases{kind="workflow_job",instance="b"}'
+        values: '0 1+0x6 0+0x3'
+      - series: 'flowops_expired_work_leases{kind="scheduler_run",instance="a"}'
+        values: '0+0x10'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: FlowOpsExpiredWorkLease
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: FlowOpsExpiredWorkLease
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              kind: workflow_job
+            exp_annotations:
+              summary: "Expired work ownership requires reconciliation"
+      - eval_time: 9m
+        alertname: FlowOpsExpiredWorkLease
+        exp_alerts: []
+  - interval: 1m
+    input_series:
+      - series: 'flowops_overdue_sla_timers'
+        values: '0 1+0x6 0+0x3'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: FlowOpsOverdueSlaTimer
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: FlowOpsOverdueSlaTimer
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "SLA timers remain overdue and pending"
+      - eval_time: 9m
+        alertname: FlowOpsOverdueSlaTimer
+        exp_alerts: []
+  - interval: 1m
+    input_series:
       - series: 'flowops_rate_limit_decisions_total{outcome="unavailable"}'
         values: '0 1+1x10'
     alert_rule_test:

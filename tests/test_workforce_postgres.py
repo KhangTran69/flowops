@@ -321,8 +321,12 @@ def test_workforce_delivery_retry_uses_database_clock(workforce, monkeypatch, sk
         with db.SessionLocal() as other:
             assert workforce_worker._claim(other) is None
         assert client.post(f"/workforce/automation/events/{claimed[1]}/simulate").status_code == 409
+        # The fixture is tenant-scoped, so exercise the internal metrics
+        # function without weakening the global-admin HTTP boundary.
+        assert b'flowops_expired_work_leases{kind="workforce_delivery"} 0\n' in api.metrics_endpoint(session=session).body
         event.lease_until = actual - timedelta(seconds=1)
         session.commit()
+        assert b'flowops_expired_work_leases{kind="workforce_delivery"} 1\n' in api.metrics_endpoint(session=session).body
     monkeypatch.setenv("FLOWOPS_AUTOMATION_ADAPTER", "n8n")
     monkeypatch.setenv("FLOWOPS_N8N_WEBHOOK_URL", "https://n8n.example.test/webhook")
     monkeypatch.setenv("FLOWOPS_N8N_WEBHOOK_SECRET", "synthetic-webhook-key")
@@ -348,3 +352,4 @@ def test_workforce_delivery_retry_uses_database_clock(workforce, monkeypatch, sk
         event = session.get(db.WorkforceAutomationEventRecord, claimed[0])
         assert actual <= event.delivered_at <= session.execute(select(func.clock_timestamp())).scalar_one()
         assert event.attempts == 3 and event.workflow_status == "SUCCEEDED"
+        assert b'flowops_expired_work_leases{kind="workforce_delivery"} 0\n' in api.metrics_endpoint(session=session).body
