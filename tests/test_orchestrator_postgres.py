@@ -140,8 +140,10 @@ def test_postgres_scheduler_run_lease_uses_database_clock(client, monkeypatch, s
         other.rollback()
         record = session.get(db.WorkflowRunRecord, run_id)
         assert record.lease_owner_token == token
+        assert 'flowops_expired_work_leases{kind="scheduler_run"} 0\n' in client.get("/metrics").text
         record.lease_expires_at = _database_now(session) - timedelta(seconds=1)
         session.commit()
+        assert 'flowops_expired_work_leases{kind="scheduler_run"} 1\n' in client.get("/metrics").text
 
         # A slow host can still advance an actually expired lease, and the
         # normal tick must release its lease and record a database timestamp.
@@ -150,6 +152,7 @@ def test_postgres_scheduler_run_lease_uses_database_clock(client, monkeypatch, s
         assert advanced is not None
         assert advanced.lease_owner_token is None and advanced.lease_expires_at is None
         assert before <= advanced.last_tick_at <= _database_now(other)
+        assert 'flowops_expired_work_leases{kind="scheduler_run"} 0\n' in client.get("/metrics").text
         session.expire_all()
         assert session.get(db.WorkflowRunRecord, run_id).lease_owner_token is None
 

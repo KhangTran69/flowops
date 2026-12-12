@@ -280,8 +280,10 @@ def test_postgres_job_lease_ignores_worker_clock_skew(client, monkeypatch, skew_
         replacement_token = replacement.lease_owner_token
         assert replacement_token is not None and replacement_token != token
 
+        assert 'flowops_expired_work_leases{kind="workflow_job"} 0\n' in client.get("/metrics").text
         replacement.lease_expires_at = _database_now(other) - timedelta(seconds=1)
         other.commit()
+        assert 'flowops_expired_work_leases{kind="workflow_job"} 1\n' in client.get("/metrics").text
         assert not jobs.heartbeat_job(other, job_id, replacement_token)
         assert not jobs.complete_job(other, job_id, replacement_token)
         assert jobs.fail_job(other, job_id, replacement_token, "late") is None
@@ -290,6 +292,7 @@ def test_postgres_job_lease_ignores_worker_clock_skew(client, monkeypatch, skew_
         assert exhausted is not None and exhausted.id == job_id
         assert exhausted.status == "failed" and exhausted.attempts == 2
         session.commit()
+        assert 'flowops_expired_work_leases{kind="workflow_job"} 0\n' in client.get("/metrics").text
 
 
 def test_postgres_job_can_complete_with_fast_worker_clock(client, monkeypatch):
