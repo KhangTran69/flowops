@@ -347,7 +347,11 @@ def test_pg_trigger_ticket_id_fits_column_and_uses_full_event_identity(pg_sessio
             claimed = jobs.claim_job(session, f"ticket-{index}")
             assert claimed is not None
             gate.wait(timeout=10)
-            return worker._execute_job(session, claimed)
+            status = worker._execute_job(session, claimed)
+            if status != "succeeded":
+                session.expire_all()
+                raise AssertionError(session.get(db.WorkflowJobRecord, claimed.id).last_error)
+            return status
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         assert list(pool.map(execute, range(2))) == ["succeeded", "succeeded"]

@@ -641,9 +641,11 @@ def test_trigger_worker_mapping_error_permanent_failure(session, monkeypatch):
 
     processed = worker.run_once(worker_id="test-worker")
     assert processed is not None
-    # Mapping errors during processing are retryable by default due to general exception handling
-    # So we expect retry_scheduled, not failed
-    assert processed.status in ("failed", "retry_scheduled")
+    # Invalid mapped fields are permanent failures, not transient errors.
+    assert processed.status == "failed"
+    session.expire_all()
+    assert session.query(db.TriggerDeliveryRecord).one().status == "failed"
+    assert session.query(db.TicketRecord).count() == 0
 
 
 def test_event_source_crud_api(client, session):
@@ -921,7 +923,7 @@ def test_distinct_signed_ticket_events_do_not_collide(client, session):
 
     endpoint = f"/webhooks/triggers/{trigger.key}"
     for event_id in ("common-prefix-first", "common-prefix-second", "common-prefix-first"):
-        body = json.dumps({"event_id": event_id, "data": {"title": "Synthetic ticket"}}).encode()
+        body = json.dumps({"event_id": event_id, "data": {"title": "Synthetic VPN outage"}}).encode()
         response = client.post(endpoint, content=body, headers=signed_headers(body, source.secret, int(time.time())))
         assert response.status_code == 200
     assert worker.run_once().status == "succeeded"
@@ -932,4 +934,23 @@ def test_distinct_signed_ticket_events_do_not_collide(client, session):
     assert len(receipts) == 2 and all(row.status == "succeeded" for row in receipts)
     ids = {row.request_id for row in receipts}
     assert len(ids) == 2 and all(len(ticket_id) == 64 for ticket_id in ids)
-    assert {row.ticket_id for row in session.query(db.TicketRecord).all()} == ids
+    tickets = session.query(db.TicketRecord).all()
+    assert {row.ticket_id for row in tickets} == ids
+    assert all(row.category == "network" and row.priority == "urgent" and row.queue == "it-network" for row in tickets)
+
+@pytest.mark.parametrize("requester,title", [(True, "Valid title"), (0, "Valid title"), (2147483648, "Valid title"),
+                                              (1, " "), (1, "a" * 501), (1, None)])
+def test_invalid_trigger_ticket_mapping_fails_without_retry(session, requester, title):
+    source = _create_event_source(session)
+    trigger = _create_trigger(session, source_key=source.key, target_type="ticket")
+    trigger.mapping_json = json.dumps({"requester_id": "$event.data.requester", "title": "$event.data.title"})
+    body = {"data": {"requester": requester, "title": title}}
+    delivery = triggers.record_delivery(session, trigger.key, "invalid-ticket", body, status="queued")
+    jobs.enqueue_job(session, job_type=jobs.JOB_TRIGGER_EXECUTE, payload={
+        "delivery_id": delivery.id, "trigger_key": trigger.key, "event_id": delivery.event_id, "event_payload": body,
+    })
+    session.commit()
+    assert worker.run_once().status == "failed"
+    session.expire_all()
+    assert session.query(db.TriggerDeliveryRecord).one().status == "failed"
+    assert session.query(db.TicketRecord).count() == 0
