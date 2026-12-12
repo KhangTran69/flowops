@@ -424,30 +424,22 @@ def trigger_webhook(
     if x_flowops_event_id is not None and x_flowops_event_id != event_id:
         raise HTTPException(status_code=422, detail="Event ID header must match the signed body.")
 
-    # Check for replay
-    existing = session.execute(
-        select(db.TriggerDeliveryRecord).where(
-            db.TriggerDeliveryRecord.trigger_key == trigger_key,
-            db.TriggerDeliveryRecord.event_id == event_id,
-        )
-    ).scalar_one_or_none()
-
-    if existing:
-        return {
-            "status": "replayed",
-            "delivery_id": existing.id,
-            "delivery_status": existing.status,
-            "request_id": existing.request_id,
-        }
-
-    # Record delivery
-    delivery = triggers.record_delivery(
+    # Reserve and enqueue in one transaction. Only the insert winner owns
+    # the right to enqueue; a concurrent replay sees the original receipt.
+    delivery, created = triggers.claim_delivery(
         session,
         trigger_key=trigger.key,
         event_id=event_id,
         payload=payload,
         status="queued",
     )
+    if not created:
+        return {
+            "status": "replayed",
+            "delivery_id": delivery.id,
+            "delivery_status": delivery.status,
+            "request_id": delivery.request_id,
+        }
 
     # Enqueue job for processing
     jobs.enqueue_job(

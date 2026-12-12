@@ -23,6 +23,8 @@ from datetime import time as datetime_time
 from typing import Any
 
 from sqlalchemy import select, update
+from sqlalchemy.dialects.postgresql import insert as postgres_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
 
 from src import db, lease_clock
@@ -303,6 +305,48 @@ def lease_trigger(
     return token
 
 
+def claim_delivery(
+    session: Session,
+    trigger_key: str,
+    event_id: str,
+    payload: dict[str, Any],
+    status: str = "received",
+    request_id: str | None = None,
+    error: str | None = None,
+) -> tuple[db.TriggerDeliveryRecord, bool]:
+    """Reserve a delivery in the caller's transaction; only its creator may enqueue."""
+    table = db.TriggerDeliveryRecord.__table__
+    dialect = session.get_bind().dialect.name
+    if dialect == "postgresql":
+        insert = postgres_insert(table)
+    elif dialect == "sqlite":
+        insert = sqlite_insert(table)
+    else:
+        raise RuntimeError(f"Trigger delivery does not support database dialect {dialect!r}.")
+    stmt = insert.values(
+        trigger_key=trigger_key,
+        event_id=event_id,
+        payload_json=json.dumps(payload, separators=(",", ":")),
+        status=status,
+        request_id=request_id,
+        error=error,
+        received_at=lease_clock.sample(session),
+    ).on_conflict_do_nothing(index_elements=[table.c.trigger_key, table.c.event_id])
+    if dialect == "postgresql":
+        created = session.execute(stmt.returning(table.c.id)).scalar_one_or_none() is not None
+    else:
+        created = session.execute(stmt).rowcount == 1
+    # A separate SELECT sees the winning committed row in PostgreSQL's default
+    # READ COMMITTED isolation even if the conflicting insert had to wait.
+    delivery = session.execute(
+        select(db.TriggerDeliveryRecord).where(
+            db.TriggerDeliveryRecord.trigger_key == trigger_key,
+            db.TriggerDeliveryRecord.event_id == event_id,
+        ).execution_options(populate_existing=True)
+    ).scalar_one()
+    return delivery, created
+
+
 def record_delivery(
     session: Session,
     trigger_key: str,
@@ -312,33 +356,8 @@ def record_delivery(
     request_id: str | None = None,
     error: str | None = None,
 ) -> db.TriggerDeliveryRecord:
-    """Record a trigger delivery, handling deduplication.
-
-    If a delivery with the same (trigger_key, event_id) exists, return it
-    instead of creating a duplicate.
-    """
-    existing = session.execute(
-        select(db.TriggerDeliveryRecord).where(
-            db.TriggerDeliveryRecord.trigger_key == trigger_key,
-            db.TriggerDeliveryRecord.event_id == event_id,
-        )
-    ).scalar_one_or_none()
-
-    if existing:
-        return existing
-
-    delivery = db.TriggerDeliveryRecord(
-        trigger_key=trigger_key,
-        event_id=event_id,
-        payload_json=json.dumps(payload, separators=(",", ":")),
-        status=status,
-        request_id=request_id,
-        error=error,
-        received_at=lease_clock.sample(session),
-    )
-    session.add(delivery)
-    session.flush()
-    return delivery
+    """Compatibility helper for callers that do not enqueue a job."""
+    return claim_delivery(session, trigger_key, event_id, payload, status, request_id, error)[0]
 
 
 def update_delivery(

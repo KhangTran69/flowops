@@ -486,13 +486,15 @@ def tick_all(*, now: datetime | None = None, worker_id: str = "scheduler") -> li
             TRIGGER_TICK_COUNTS["fired"] = TRIGGER_TICK_COUNTS.get("fired", 0) + 1
             # Record delivery first so its ID can be included in the job
             # payload consumed by the trigger worker.
-            delivery = triggers.record_delivery(
+            delivery, created = triggers.claim_delivery(
                 session,
                 trigger_key=trigger_tick.trigger_key,
                 event_id=trigger_tick.event_id,
                 payload={},
                 status="queued",
             )
+            if not created:
+                continue
             # Enqueue trigger execution job
             jobs.enqueue_job(
                 session,
