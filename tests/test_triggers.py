@@ -725,3 +725,45 @@ def test_duplicate_trigger_job_reuses_committed_request(session, monkeypatch):
     assert session.query(db.OnboardingRequestRecord).count() == 1
     assert session.query(db.ExecutionLogRecord).filter_by(action="trigger.delivery.succeeded").count() == 1
     assert session.get(db.TriggerDeliveryRecord, delivery.id).status == "succeeded"
+
+def test_trigger_receipt_failure_retry_cancel_and_replay(session, client):
+    source = _create_event_source(session)
+    definition = _create_definition(session)
+    trigger = _create_trigger(session, source_key=source.key, definition_key=definition.key)
+    original_mapping = trigger.mapping_json
+    trigger.mapping_json = '{"employee_name":"$event.data.missing"}'
+    body = {"data": {"name": "Synthetic", "email": "synthetic@example.test", "department": "IT"}}
+    receipt = triggers.record_delivery(session, trigger.key, "recovery", body, status="queued")
+    payload = {"delivery_id": receipt.id, "trigger_key": trigger.key, "event_id": receipt.event_id, "event_payload": body}
+    job = jobs.enqueue_job(session, job_type=jobs.JOB_TRIGGER_EXECUTE, payload=payload, max_attempts=1)
+    session.commit()
+    rid, jid = receipt.id, job.id
+    assert worker.run_once().status == "failed"
+    session.expire_all()
+    assert session.get(db.TriggerDeliveryRecord, rid).status == "failed"
+    assert session.get(db.TriggerDeliveryRecord, rid).processed_at is not None
+    trigger.mapping_json = original_mapping
+    session.commit()
+    assert client.post(f"/workflow-jobs/{jid}/retry").status_code == 200
+    session.expire_all()
+    assert session.get(db.TriggerDeliveryRecord, rid).status == "queued"
+    assert session.get(db.TriggerDeliveryRecord, rid).processed_at is None
+    assert worker.run_once().status == "succeeded"
+    session.expire_all()
+    assert session.get(db.TriggerDeliveryRecord, rid).status == "succeeded"
+    assert session.get(db.TriggerDeliveryRecord, rid).error is None
+
+    cancelled = triggers.record_delivery(session, trigger.key, "cancelled", body, status="queued")
+    payload.update(delivery_id=cancelled.id, event_id=cancelled.event_id)
+    first = jobs.enqueue_job(session, job_type=jobs.JOB_TRIGGER_EXECUTE, payload=payload)
+    duplicate = jobs.enqueue_job(session, job_type=jobs.JOB_TRIGGER_EXECUTE, payload=payload)
+    session.commit()
+    cid, first_id, duplicate_id = cancelled.id, first.id, duplicate.id
+    assert client.post(f"/workflow-jobs/{first_id}/cancel").status_code == 200
+    session.expire_all()
+    assert session.get(db.TriggerDeliveryRecord, cid).status == "skipped"
+    assert worker.run_once().status == "failed"
+    assert client.post(f"/workflow-jobs/{duplicate_id}/retry").status_code == 409
+    session.expire_all()
+    assert session.get(db.TriggerDeliveryRecord, cid).status == "skipped"
+    assert session.query(db.OnboardingRequestRecord).count() == 1

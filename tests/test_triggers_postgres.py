@@ -292,3 +292,36 @@ def test_pg_duplicate_trigger_jobs_serialize_on_receipt(pg_session):
         assert session.query(db.OnboardingRequestRecord).count() == 1
         assert session.query(db.ExecutionLogRecord).filter_by(action="trigger.delivery.succeeded").count() == 1
         assert session.query(db.WorkflowJobRecord).filter_by(status="succeeded").count() == 2
+
+def test_pg_stale_trigger_owner_cannot_change_receipt_or_create_target(pg_session):
+    from datetime import timedelta
+
+    from sqlalchemy import func, select
+
+    _create_event_source(pg_session)
+    _create_definition(pg_session)
+    trigger = _create_trigger(pg_session, definition_key="pg-test-def")
+    body = {"data": {"name": "Synthetic", "email": "synthetic@example.test", "department": "IT"}}
+    receipt = triggers.record_delivery(pg_session, trigger.key, "stale-owner", body, status="queued")
+    payload = {"delivery_id": receipt.id, "trigger_key": trigger.key, "event_id": receipt.event_id, "event_payload": body}
+    job = jobs.enqueue_job(pg_session, job_type=jobs.JOB_TRIGGER_EXECUTE, payload=payload)
+    pg_session.commit()
+    job_id, receipt_id = job.id, receipt.id
+    pg_session.rollback()
+    with db.SessionLocal() as first, db.SessionLocal() as second:
+        old = jobs.claim_job(first, "old")
+        assert old is not None
+        token = old.lease_owner_token
+        record = second.get(db.WorkflowJobRecord, job_id)
+        record.lease_expires_at = second.execute(select(func.clock_timestamp())).scalar_one() - timedelta(seconds=1)
+        second.commit()
+        new = jobs.claim_job(second, "new")
+        assert new is not None and new.lease_owner_token != token
+        assert worker._execute_job(first, old) == "fenced"
+        assert jobs.fail_job(first, job_id, token, "stale failure", retryable=False) is None
+        first.rollback()
+        assert second.get(db.TriggerDeliveryRecord, receipt_id).status == "queued"
+        assert second.query(db.OnboardingRequestRecord).count() == 0
+        assert worker._execute_job(second, new) == "succeeded"
+        assert second.get(db.TriggerDeliveryRecord, receipt_id).status == "succeeded"
+        assert second.query(db.OnboardingRequestRecord).count() == 1

@@ -316,16 +316,12 @@ def _complete_trigger_job(
     payload: dict[str, Any],
 ) -> dict[str, Any]:
     """Execute a trigger delivery and create the target resource."""
-    delivery_id = payloads.record_id(payload.get("delivery_id"))
-    trigger_key = payload.get("trigger_key")
-    delivery = session.execute(
-        select(db.TriggerDeliveryRecord).where(db.TriggerDeliveryRecord.id == delivery_id)
-        .with_for_update().execution_options(populate_existing=True)
-    ).scalar_one_or_none()
-    if delivery is None or delivery.trigger_key != trigger_key:
+    delivery = jobs.trigger_receipt(session, job)
+    if delivery is None:
         raise _PermanentJobError("Trigger delivery not found or does not match job.")
-    if payload.get("event_id", delivery.event_id) != delivery.event_id:
-        raise _PermanentJobError("Trigger delivery identity does not match job.")
+    trigger_key = delivery.trigger_key
+    if delivery.status == "skipped":
+        raise _PermanentJobError("Trigger delivery was cancelled.")
     # A historical duplicate job or an operator retry must not repeat a
     # committed target creation. The receipt lock serializes distinct jobs.
     if delivery.status == "succeeded":
@@ -610,11 +606,6 @@ def run_once(
             if payload is not None and exhausted.job_type == JOB_ONBOARDING_ITEM:
                 _cascade_terminal_failure(session, payload)
                 scheduler.advance_from_job(session, exhausted, success=False, error=jobs.EXHAUSTED_LEASE_ERROR)
-            elif payload is not None and exhausted.job_type == JOB_TRIGGER_EXECUTE:
-                delivery_id = payloads.record_id(payload.get("delivery_id"))
-                delivery = session.get(db.TriggerDeliveryRecord, delivery_id) if delivery_id is not None else None
-                if delivery is not None and delivery.status in {"received", "queued"}:
-                    triggers.update_delivery(session, delivery, status="failed", error=jobs.EXHAUSTED_LEASE_ERROR)
             db.log_execution(session, run_id=_new_run_id(), action="workflow.job.exhausted",
                              status="failure", duration_ms=0, detail=f"job #{exhausted.id}; reconciliation required",
                              actor_subject="workflow-worker")

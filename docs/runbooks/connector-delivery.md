@@ -114,3 +114,12 @@ same reservation. This protects the intake transaction, not downstream
 external exactly-once effects. Reconcile the delivery and its job before
 retrying an uncertain provider action. Re-sign delayed retries with a current
 timestamp and the same event ID; never generate a new ID just to retry.
+
+Job failure, retry, cancellation and exhausted-lease recovery now update the
+matching receipt in the same transaction, after fencing the job. A committed
+successful receipt is never downgraded by a duplicate job. Cancelling a queued
+job marks its logical receipt skipped; historical duplicate jobs for that
+receipt cannot reopen it. A failed receipt can be retried using the existing
+authorized job retry; a skipped receipt cannot. Reconcile the original HR
+submission before creating any genuinely new event. Legacy mismatched job
+identities do not mutate another receipt.
