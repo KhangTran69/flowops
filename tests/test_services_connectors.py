@@ -420,3 +420,61 @@ def test_incremental_poll_persists_window_until_all_pages_ingested(fresh_db, mon
     assert connectors.poll_all_connectors(at + timedelta(minutes=3), only_due=False) == 0
     assert calls[-1][1].start == datetime(2026, 12, 12, 12, 1, tzinfo=timezone.utc)
     assert calls[-1][1].end == datetime(2026, 12, 12, 12, 9, tzinfo=timezone.utc)
+
+@pytest.mark.parametrize("key,value", [
+    ("watermark_overlap_minutes", 4), ("watermark_overlap_minutes", 1441),
+    ("watermark_overlap_minutes", True), ("watermark_lag_minutes", 1),
+    ("watermark_lag_minutes", 61), ("watermark_lag_minutes", "5"),
+])
+def test_incremental_window_config_bounds(key, value):
+    config = {"incremental_polling": True, "track_updates": True, "provider_timezone": "UTC", key: value}
+    with pytest.raises(ValueError, match=key):
+        connectors.validate_connector_config("jira", config)
+
+
+def test_incremental_configurable_overlap_and_lag():
+    watermark = "2026-12-12T12:00:00+00:00"
+    at = datetime(2026, 12, 12, 12, 15, 35, tzinfo=timezone.utc)
+    window = connectors._incremental_window(
+        {"watermark": watermark}, at, overlap_minutes=60, lag_minutes=10,
+    )
+    assert window.start == datetime(2026, 12, 12, 11, 0, tzinfo=timezone.utc)
+    assert window.end == datetime(2026, 12, 12, 12, 5, tzinfo=timezone.utc)
+    window.check(window.start)
+    with pytest.raises(ValueError, match="outside"):
+        window.check(window.end)
+    assert connectors._incremental_window(
+        {"watermark": watermark}, at - timedelta(minutes=5), overlap_minutes=60, lag_minutes=10,
+    ) is None
+
+
+def test_incremental_first_fetch_failure_freezes_window(fresh_db, monkeypatch):
+    at = datetime(2026, 12, 12, 12, 15, tzinfo=timezone.utc)
+    with db.SessionLocal() as session:
+        record = db.ConnectorRecord(name="First failure", connector_type="jira", kind="polling", enabled=True,
+                                    config_json='{"incremental_polling":true,"watermark_lag_minutes":10}')
+        session.add(record)
+        session.commit()
+        record_id = record.id
+    calls = []
+
+    class Paged:
+        def fetch_page(self, session, cursor, *, window):
+            calls.append((cursor, window))
+            if len(calls) == 1:
+                raise RuntimeError("synthetic first page failure")
+            return [_event(external_id="new-revision")], None
+
+    monkeypatch.setattr(connectors, "build_connector", lambda *a, **kw: Paged())
+    assert connectors.poll_all_connectors(at, only_due=False) == 0
+    with db.SessionLocal() as session:
+        state = connectors._poll_state(session.get(db.ConnectorRecord, record_id))
+        assert state["window_end"] == "2026-12-12T12:05:00+00:00"
+        assert state["cursor"] is None and state["failures"] == 1
+        assert "watermark" not in state
+    assert connectors.poll_all_connectors(at + timedelta(hours=1), only_due=False) == 1
+    assert calls[0] == calls[1]
+    with db.SessionLocal() as session:
+        state = connectors._poll_state(session.get(db.ConnectorRecord, record_id))
+        assert state["watermark"] == "2026-12-12T12:05:00+00:00"
+        assert "window_end" not in state and state["failures"] == 0

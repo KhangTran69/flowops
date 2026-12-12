@@ -131,3 +131,21 @@ provider records and stored revision fingerprints before real operation.
 Slack, Teams and generic connectors are inbound webhooks; their established
 stable delivery identities are retained, and no polling cursor is applicable.
 No provider credentials or live endpoint are used in CI.
+
+For an incomplete incremental window with an expired continuation token,
+prefer `POST /connectors/{connector_id}/restart-window` after disabling the
+connector. This keeps both the completed watermark and frozen upper bound,
+clears only the page token and backoff, and requires the same administrator
+and tenant scope as full restart. It does not enable the connector or
+dispatch provider work. Re-enable only after reviewing rules and provider
+access. The first page is replayed with the same window; observed revisions
+are deduplicated.
+
+Optional configuration `watermark_overlap_minutes` (5–1440, default 5) and
+`watermark_lag_minutes` (2–60, default 2) permits a reviewed delay budget
+for a provider sandbox. Values must be integers and incremental mode must be
+enabled. Editing configuration still resets the historical scan checkpoint,
+so review rule effects first. The bounds remain fixed across a failed first
+fetch, failed later page, and operator restart of the same window. Larger
+overlap increases replay volume and does not guarantee recovery of all
+provider-side late visibility or deleted/overwritten records.
