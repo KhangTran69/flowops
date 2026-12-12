@@ -357,3 +357,5 @@ subject or credential is logged. The manifest records hashes and the
 operator-supplied revision, not independent deployment attestation. Verify
 the real deployed revision separately and review each screenshot for synthetic
 data before publishing. Local previews are not deployed evidence.
+
+CI additionally exercises the complete React screenshot pack against a fresh loopback-only simulated database. That local artifact check is not deployed evidence.

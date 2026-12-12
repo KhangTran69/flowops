@@ -178,6 +178,19 @@ def capture_pack(options):
                 # Backward-compatible local Jinja-only preview. It is never a
                 # complete deployed portfolio pack or a retirement decision.
                 capture(app + "/ui/tickets", "tickets", "Tickets")
+                rows = _json_response(page.request.get(app + "/workflow-runs",
+                                      params={"status": "paused", "limit": 200}, max_redirects=0))
+                try:
+                    run_id = find_approval_run(rows)
+                except ValueError:
+                    # Preserve the original local preview's optional approval
+                    # screenshot when the fixture has not been seeded.
+                    run_id = None
+                if run_id is not None:
+                    request_id = next(row.get("request_id") for row in rows if isinstance(row, dict) and row.get("id") == run_id)
+                    if type(request_id) is not int or request_id < 1:
+                        raise ValueError("Invalid synthetic approval request.")
+                    capture(app + f"/ui/onboarding-requests/{request_id}", "approval-journey", "Marcus Webb")
                 capture(app + "/ui/analytics", "analytics", "Run analytics & SLA reporting")
             manifest = {
                 "schema_version": 1,

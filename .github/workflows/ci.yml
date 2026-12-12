@@ -303,6 +303,52 @@ jobs:
           curl --fail --retry 20 --retry-delay 1 --retry-all-errors http://127.0.0.1:8000/ready
           python command-center/tests/browser_smoke.py
 
+      - name: Verify complete local synthetic screenshot pack
+        env:
+          FLOWOPS_DATABASE_URL: sqlite:///data/screenshot-browser.db
+          FLOWOPS_ENVIRONMENT: development
+          FLOWOPS_AUTH_REQUIRED: 'false'
+          FLOWOPS_UI_AUTH_REQUIRED: 'false'
+          FLOWOPS_ACTION_ADAPTER: simulated
+          FLOWOPS_AI_ADAPTER: simulated
+          FLOWOPS_AUTOMATION_ADAPTER: simulated
+          FLOWOPS_API_URL: http://127.0.0.1:8001
+          FLOWOPS_API_TOKEN: local-screenshot-test
+          FLOWOPS_COMMAND_CENTER_DEV: 'true'
+          DEV_USER_ROLE: operator
+          SERVE_STATIC: 'true'
+          PORT: '8788'
+          FLOWOPS_DEMO_URL: http://127.0.0.1:8001
+          FLOWOPS_CONSOLE_URL: http://127.0.0.1:8788
+          FLOWOPS_SCREENSHOT_DIR: /tmp/flowops-synthetic-screenshots
+        run: |
+          alembic upgrade head
+          python -m scripts.seed_demo
+          python -m uvicorn src.api:app --host 127.0.0.1 --port 8001 > /tmp/flowops-screenshot-api.log 2>&1 &
+          api_pid=$!
+          node command-center/server/index.mjs > /tmp/flowops-screenshot-console.log 2>&1 &
+          console_pid=$!
+          trap 'kill "$api_pid" "$console_pid" 2>/dev/null || true; cat /tmp/flowops-screenshot-api.log /tmp/flowops-screenshot-console.log' EXIT
+          curl --fail --retry 20 --retry-delay 1 --retry-all-errors http://127.0.0.1:8001/ready
+          curl --fail --retry 20 --retry-delay 1 --retry-all-errors http://127.0.0.1:8788/api/session
+          python scripts/capture_demo_screenshots.py
+          python - <<'PY'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          directory = Path(os.environ["FLOWOPS_SCREENSHOT_DIR"])
+          manifest = json.loads((directory / "screenshot-evidence.json").read_text())
+          assert manifest["environment"] == "local_synthetic_preview"
+          assert manifest["complete_react_pack"] is True
+          assert {item["file"] for item in manifest["files"]} == {
+              "landing.png", "dashboard.png", "tickets.png", "console-runs.png",
+              "console-definitions.png", "approval-journey.png", "analytics.png",
+          }
+          for item in manifest["files"]:
+              assert hashlib.sha256((directory / item["file"]).read_bytes()).hexdigest() == item["sha256"]
+          PY
+
       - name: Exercise protected browser session with synthetic credentials
         env:
           FLOWOPS_DATABASE_URL: sqlite:///data/console-auth-browser.db
