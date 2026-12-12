@@ -603,3 +603,68 @@ def test_restart_incremental_window_keeps_watermark_and_deduplicates(client, mon
     assert connectors.poll_all_connectors(at, only_due=False) == 0
     with db.SessionLocal() as session:
         assert session.query(db.EventRecord).count() == 1
+
+def test_console_connector_checkpoint_is_redacted_and_global_admin_only(client):
+    import hashlib
+    import json
+
+    from src.auth import Actor
+    from src.deps import _actor_from_header
+
+    config = '{"incremental_polling":true,"legacy_private_value":"not-for-browser"}'
+    with db.SessionLocal() as session:
+        row = db.ConnectorRecord(name="Synthetic checkpoint", connector_type="jira", kind="polling",
+                                 config_json=config, enabled=False)
+        row.cursor_json = json.dumps({"watermark": "2026-12-12T12:00:00+00:00",
+                                      "window_end": "2026-12-12T12:10:00+00:00", "cursor": "private-token",
+                                      "config_digest": hashlib.sha256(config.encode()).hexdigest(), "failures": 2})
+        session.add(row)
+        session.commit()
+        cid = row.id
+    path = f"/connectors/{cid}/recover-window"
+    original = api.app.dependency_overrides.get(_actor_from_header)
+
+    def override(value):
+        return lambda: value
+
+    try:
+        for actor in (Actor("operator", ("automation.operator",), source="bearer", tenant_key="a"),
+                      Actor("tenant-admin", ("automation.admin",), source="bearer", tenant_key="a")):
+            api.app.dependency_overrides[_actor_from_header] = override(actor)
+            assert client.get("/connectors/status").status_code == 403
+            assert client.post(path).status_code == 403
+        api.app.dependency_overrides[_actor_from_header] = lambda: Actor("global-admin", ("automation.admin",), source="bearer")
+        listed = client.get("/connectors/status")
+        assert listed.status_code == 200 and listed.json()[0]["continuation_pending"]
+        assert "private-token" not in listed.text and "not-for-browser" not in listed.text
+        recovered = client.post(path)
+        assert recovered.status_code == 200, recovered.text
+        assert recovered.json()["watermark"] == "2026-12-12T12:00:00+00:00"
+        assert recovered.json()["window_end"] == "2026-12-12T12:10:00+00:00"
+        assert not recovered.json()["enabled"] and not recovered.json()["continuation_pending"]
+        assert "private-token" not in recovered.text and "not-for-browser" not in recovered.text
+    finally:
+        if original is None:
+            api.app.dependency_overrides.pop(_actor_from_header, None)
+        else:
+            api.app.dependency_overrides[_actor_from_header] = original
+
+@pytest.mark.parametrize("config,cursor", [
+    ("{broken", "{}"),
+    ("[]", "{}"),
+    ('{"incremental_polling":true}', "{broken"),
+    ('{"incremental_polling":true}', '{"cursor":123}'),
+])
+def test_console_checkpoint_corrupt_metadata_is_isolated(client, config, cursor):
+    with db.SessionLocal() as session:
+        row = db.ConnectorRecord(name="Damaged metadata", connector_type="jira", kind="polling",
+                                 enabled=False, config_json=config, cursor_json=cursor)
+        session.add(row)
+        session.commit()
+        cid = row.id
+    response = client.get("/connectors/status", headers=ADMIN)
+    assert response.status_code == 200, response.text
+    assert response.json()[0]["checkpoint_valid"] is False
+    assert response.json()[0]["watermark"] is None
+    assert response.json()[0]["window_end"] is None
+    assert client.post(f"/connectors/{cid}/recover-window", headers=ADMIN).status_code == 409

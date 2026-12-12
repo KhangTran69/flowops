@@ -40,11 +40,13 @@ test('production proxy verifies identity and forwards only authenticated credent
     assert.equal((await invoke('POST', '/workflow-definitions', { Authorization: 'Bearer operator', 'X-User-Role': 'admin' })).status, 403)
     assert.equal((await invoke('POST', '/tickets', { Cookie: 'flowops_ui_session=verified' }, false)).status, 403)
     assert.equal((await invoke('GET', '/tickets/..', { Authorization: 'Bearer admin' })).status, 400)
-    for (const [method, path] of [['GET', '/triggers'], ['GET', '/event-sources'], ['POST', '/triggers/example/test'], ['PUT', '/triggers/example']]) {
+    for (const [method, path] of [['GET', '/connectors/status'], ['POST', '/connectors/1/recover-window'], ['GET', '/triggers'], ['GET', '/event-sources'], ['POST', '/triggers/example/test'], ['PUT', '/triggers/example']]) {
       assert.equal((await invoke(method, path, { Authorization: 'Bearer operator', 'X-User-Role': 'admin' })).status, 403)
       assert.equal((await invoke(method, path, { Authorization: 'Bearer admin' })).status, 403)
     }
     assert.equal((await invoke('POST', '/webhooks/triggers/example', { Authorization: 'Bearer admin' })).status, 400)
+    assert.equal((await invoke('GET', '/connectors', { Authorization: 'Bearer admin' })).status, 400)
+    assert.equal((await invoke('POST', '/connectors/1/restart-window', { Authorization: 'Bearer admin' })).status, 400)
     assert.equal((await invoke('POST', '/event-sources', { Authorization: 'Bearer admin' })).status, 400)
     for (const [method, path] of [['GET', '/workforce/dashboard'], ['GET', '/workforce/employees'], ['POST', '/workforce/onboarding-requests'], ['POST', '/workforce/automation/events/test/simulate'], ['POST', '/workforce/automation/events/test/retry-simulated'], ['PATCH', '/workforce/tasks/1'], ['PATCH', '/workforce/assets/1/status']]) {
       assert.equal((await invoke(method, path, { Authorization: 'Bearer admin' })).status, 400)

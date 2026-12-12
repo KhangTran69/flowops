@@ -30,7 +30,7 @@ const GET_PATHS = [
   rr(`/workflow-definitions/${SEG}`), rr(`/workflow-definitions/${SEG}/diff`),
   rr('/execution-logs'), rr('/audit'),
   rr('/analytics/summary'), rr('/analytics/steps'), rr('/analytics/health'), rr('/knowledge-base'),
-  rr('/event-sources'), rr('/triggers'), rr(`/triggers/${SEG}`), rr(`/triggers/${SEG}/deliveries`),
+  rr('/event-sources'), rr('/triggers'), rr(`/triggers/${SEG}`), rr(`/triggers/${SEG}/deliveries`), rr('/connectors/status'),
 ]
 const OPERATOR_POST = [
   rr('/tickets'), rr('/tickets/manual'), rr(`/tickets/${SEG}/ai-triage`),
@@ -45,7 +45,7 @@ const ADMIN_POST = [
   rr(`/workflow-jobs/${SEG}/cancel`),
   rr(`/notifications/${SEG}/requeue`),
   rr('/workflow-definitions'), rr('/workflow-definitions/validate'), rr(`/workflow-definitions/${SEG}/publish`),
-  rr('/triggers'), rr(`/triggers/${SEG}/test`),
+  rr('/triggers'), rr(`/triggers/${SEG}/test`), rr('/connectors/[0-9]+/recover-window'),
 ]
 const ADMIN_PUT = [rr(`/workflow-definitions/${SEG}`), rr(`/triggers/${SEG}`)]
 const WORKFORCE_GET = [
@@ -65,7 +65,7 @@ const WORKFORCE_PATCH = [
   rr('/workforce/onboarding-requests/[0-9]+'), rr('/workforce/tasks/[0-9]+'),
   rr('/workforce/assets/[0-9]+/status'),
 ]
-const GLOBAL_ADMIN_PATHS = [rr('/event-sources'), rr('/triggers'), rr(`/triggers/${SEG}`), rr(`/triggers/${SEG}/(deliveries|test)`)]
+const GLOBAL_ADMIN_PATHS = [rr('/connectors/status'), rr('/connectors/[0-9]+/recover-window'), rr('/event-sources'), rr('/triggers'), rr(`/triggers/${SEG}`), rr(`/triggers/${SEG}/(deliveries|test)`)]
 
 function configured() { return Boolean(API_URL && (!DEV || API_TOKEN)) }
 

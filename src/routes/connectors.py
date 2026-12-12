@@ -12,14 +12,14 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from src import db
 from src.auth import Actor
-from src.deps import _actor_tenant, _admin_actor, _event_webhook_actor
+from src.deps import _actor_tenant, _admin_actor, _event_webhook_actor, _global_admin_actor
 from src.services import connectors as connector_lib
 
 router = APIRouter(tags=["connectors"])
@@ -66,6 +66,63 @@ class ConnectorOut(ConnectorIn):
     id: int
     kind: str
     last_polled_at: str | None = None
+
+
+class ConnectorStatusOut(BaseModel):
+    id: int
+    name: str
+    connector_type: str
+    kind: str
+    tenant_key: str | None
+    enabled: bool
+    incremental: bool
+    failures: int
+    last_batch: int
+    last_polled_at: str | None
+    watermark: str | None
+    window_end: str | None
+    continuation_pending: bool
+    checkpoint_valid: bool
+
+
+def _connector_status(record: db.ConnectorRecord) -> ConnectorStatusOut:
+    # Never serialize config, provider tokens, digests or raw error payloads.
+    import hashlib
+
+    valid = True
+    try:
+        config = json.loads(record.config_json or "{}")
+        raw_state = json.loads(record.cursor_json or "{}")
+        if not isinstance(config, dict) or not isinstance(raw_state, dict):
+            raise ValueError("Invalid connector metadata.")
+        if raw_state.get("cursor") is not None and not isinstance(raw_state["cursor"], str):
+            raise ValueError("Invalid continuation.")
+    except (TypeError, ValueError, RecursionError):
+        config = {}
+        valid = False
+    state = connector_lib._poll_state(record)
+    incremental = config.get("incremental_polling") is True
+    watermark = end = None
+    try:
+        watermark = connector_lib._watermark_time(state.get("watermark"))
+        end = connector_lib._watermark_time(state.get("window_end"))
+        if end is not None and watermark is not None and end <= watermark:
+            valid = False
+        if incremental and state["cursor"] is not None and end is None:
+            valid = False
+        if state.get("window_end") is not None or state.get("watermark") is not None or state["cursor"] is not None:
+            valid = valid and state["config_digest"] == hashlib.sha256((record.config_json or "{}").encode()).hexdigest()
+    except (ValueError, OverflowError):
+        valid = False
+    return ConnectorStatusOut(
+        id=record.id, name=record.name, connector_type=record.connector_type, kind=record.kind,
+        tenant_key=record.tenant_key, enabled=record.enabled, incremental=incremental,
+        failures=state["failures"], last_batch=state["last_batch"],
+        last_polled_at=record.last_polled_at.isoformat() if record.last_polled_at else None,
+        watermark=watermark.isoformat() if valid and watermark else None,
+        window_end=end.isoformat() if valid and end else None,
+        continuation_pending=state["cursor"] is not None, checkpoint_valid=valid,
+    )
 
 
 class TriggerRuleIn(BaseModel):
@@ -183,6 +240,16 @@ def list_connectors(
         query = query.where(db.ConnectorRecord.tenant_key == tenant)
     records = session.execute(query).scalars()
     return [_connector_out(r) for r in records]
+
+
+@router.get("/connectors/status", response_model=list[ConnectorStatusOut])
+def list_connector_status(
+    offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=100),
+    actor: Actor = Depends(_global_admin_actor), session: Session = Depends(db.get_session),
+) -> list[ConnectorStatusOut]:
+    """Global administrator checkpoint status without provider configuration."""
+    rows = session.execute(select(db.ConnectorRecord).order_by(db.ConnectorRecord.id).offset(offset).limit(limit)).scalars()
+    return [_connector_status(row) for row in rows]
 
 
 @router.post(
@@ -337,6 +404,20 @@ def restart_connector_window(
     )
     session.flush()
     return _connector_out(record)
+
+
+@router.post("/connectors/{connector_id}/recover-window", response_model=ConnectorStatusOut)
+def recover_connector_window(
+    connector_id: int,
+    actor: Actor = Depends(_global_admin_actor),
+    session: Session = Depends(db.get_session),
+) -> ConnectorStatusOut:
+    """Recover a disabled incremental connector without exposing its configuration."""
+    record = _locked_connector(session, connector_id, actor)
+    if not _connector_status(record).checkpoint_valid:
+        raise HTTPException(409, "Invalid checkpoint; review the full scan restart.")
+    restart_connector_window(connector_id, actor, session)
+    return _connector_status(record)
 
 
 @router.delete("/connectors/{connector_id}")

@@ -190,3 +190,11 @@ no active lease. The unrestricted API retry route is not proxied. The browser
 journey plants a failed synthetic event, retries it and completes simulated
 provisioning. Protected-browser and API tests retain denial outside this
 scope. Real provider recovery and production role parity remain gated.
+
+Connector checkpoint parity: the trigger page now includes a redacted,
+paginated status view and keyboard-operable recovery action for disabled
+incremental sources. The proxy and API both require a global administrator.
+The browser cannot read raw config or continuation tokens, enable sources,
+poll providers, or invoke full-scan restart. Replaying an incomplete window
+retains its watermark and event fingerprints. Production provider operation
+still requires sandbox acceptance.
