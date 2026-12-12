@@ -20,7 +20,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
 from fastapi import status as http_status
 from pydantic import BaseModel
-from sqlalchemy import Integer, cast, func, or_, select
+from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -439,7 +439,22 @@ def list_tickets(
     category: str | None = Query(default=None, max_length=128),
 ) -> list[Ticket]:
     """List stored tickets with bounded database pagination."""
-    query = select(db.TicketRecord).order_by(cast(db.TicketRecord.ticket_id, Integer))
+    # Legacy upstream IDs sort numerically, while manual/trigger IDs are
+    # opaque strings. Never cast arbitrary stored values to a PostgreSQL
+    # integer (or truncate large numeric IDs). Length + lexical ordering of
+    # normalized digit strings preserves numeric order without overflow.
+    key = db.TicketRecord.ticket_id
+    if session.get_bind().dialect.name == "postgresql":
+        numeric = key.op("~")(r"^[0-9]+$")
+    else:
+        numeric = and_(key != "", ~key.op("GLOB")("*[^0-9]*"))
+    digits = func.ltrim(key, "0")
+    query = select(db.TicketRecord).order_by(
+        case((numeric, 0), else_=1),
+        case((numeric, func.length(digits)), else_=0),
+        case((numeric, digits), else_=key),
+        key,
+    )
     actor_tenant = _actor_tenant(actor)
     if actor_tenant is not None:
         if tenant is not None and tenant != actor_tenant:

@@ -355,24 +355,34 @@ def _complete_trigger_job(
         from src.routing import route_ticket
         from src.ticket_processor import normalize_ticket
 
-        ticket_id = f"trig-{trigger.key}-{delivery.event_id[:8]}"
+        # Ticket IDs must fit the existing 64-character database key and
+        # distinguish complete signed event identities, not their first bytes.
+        # Already-succeeded legacy receipts return their stored request ID above.
+        identity = json.dumps([trigger.key, delivery.event_id], separators=(",", ":"))
+        ticket_id = "trig-" + hashlib.sha256(identity.encode()).hexdigest()[:59]
+        requester_id = mapped.get("requester_id", 1)
+        title = mapped.get("title", f"Trigger: {trigger.name}")
+        if type(requester_id) is not int or not 1 <= requester_id <= 2147483647:
+            raise _PermanentJobError("Mapped ticket requester ID is invalid.")
+        if not isinstance(title, str) or not title.strip() or len(title) > 500:
+            raise _PermanentJobError("Mapped ticket title is invalid.")
         normalized = normalize_ticket(
             {
-                "userId": mapped.get("requester_id", 1),
+                "userId": requester_id,
                 "id": int(hashlib.sha256(ticket_id.encode()).hexdigest()[:9], 16),
-                "title": mapped.get("title", f"Trigger: {trigger.name}"),
+                "title": title,
                 "completed": False,
             }
         )
-        category, queue = route_ticket(normalized)
+        decision = route_ticket(normalized["title"])
         ticket = db.TicketRecord(
             ticket_id=ticket_id,
-            requester_id=normalized.userId,
-            title=normalized.title,
-            status="open",
-            priority=normalized.priority,
-            category=category,
-            queue=queue,
+            requester_id=normalized["requester_id"],
+            title=normalized["title"],
+            status=normalized["status"],
+            priority=decision.priority,
+            category=decision.category,
+            queue=decision.queue,
             tenant_key=tenant_key,
         )
         session.add(ticket)

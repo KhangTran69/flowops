@@ -641,9 +641,11 @@ def test_trigger_worker_mapping_error_permanent_failure(session, monkeypatch):
 
     processed = worker.run_once(worker_id="test-worker")
     assert processed is not None
-    # Mapping errors during processing are retryable by default due to general exception handling
-    # So we expect retry_scheduled, not failed
-    assert processed.status in ("failed", "retry_scheduled")
+    # Invalid mapped fields are permanent failures, not transient errors.
+    assert processed.status == "failed"
+    session.expire_all()
+    assert session.query(db.TriggerDeliveryRecord).one().status == "failed"
+    assert session.query(db.TicketRecord).count() == 0
 
 
 def test_event_source_crud_api(client, session):
@@ -831,3 +833,126 @@ def test_trigger_receipt_failure_retry_cancel_and_replay(session, client):
     session.expire_all()
     assert session.get(db.TriggerDeliveryRecord, cid).status == "skipped"
     assert session.query(db.OnboardingRequestRecord).count() == 1
+
+def test_signed_bridge_journey_preserves_tenant_and_human_approval(client, session, monkeypatch):
+    from scripts import bridge_trigger as bridge
+    from src.auth import Actor
+    from src.deps import _actor_from_header
+
+    monkeypatch.setenv("FLOWOPS_RATE_LIMIT_PER_MINUTE", "0")
+    session.add(db.TenantRecord(key="bridge-test", name="Bridge sandbox", active=True))
+    session.commit()
+    source = _create_event_source(session)
+    source.global_scope = False
+    source.tenant_key = "bridge-test"
+    definition = definitions.create_definition(
+        session, key="bridge-test-definition", name="Bridge acceptance", request_type="onboarding",
+        steps=[{"key": "approve", "step": "Review synthetic request", "queue": "it",
+                "requires_approval": True, "action": "none", "depends_on": []}],
+    )
+    definitions.publish_version(session, definition.key, 1)
+    session.commit()
+    trigger = _create_trigger(session, key="bridge-new-hire", source_key=source.key, definition_key=definition.key)
+    endpoint = f"http://testserver/webhooks/triggers/{trigger.key}"
+    event = {"event_id": "bridge-e2e-001",
+             "data": {"name": "Synthetic Hire", "email": "hire@example.test", "department": "IT"}}
+    with pytest.raises(bridge.BridgeError) as rejected:
+        bridge.submit(client, endpoint, "synthetic-incorrect", event)
+    assert rejected.value.retryable is False
+    assert session.query(db.TriggerDeliveryRecord).count() == 0
+
+    first = bridge.submit(client, endpoint, source.secret, event)
+    replay = bridge.submit(client, endpoint, source.secret, event)
+    assert first["status"] == "queued" and replay["status"] == "replayed"
+    assert first["delivery_id"] == replay["delivery_id"]
+    assert session.query(db.WorkflowJobRecord).count() == 1
+
+    executed = []
+
+    class FakeAdapter:
+        def execute(self, action, context):
+            executed.append(context["tenant_key"])
+            return ActionResult(action=action, detail="synthetic")
+
+    monkeypatch.setattr(worker, "ACTION_ADAPTER", FakeAdapter())
+    assert worker.run_once().status == "succeeded"
+    session.expire_all()
+    request = session.query(db.OnboardingRequestRecord).one()
+    assert request.tenant_key == "bridge-test" and request.definition_version == 1
+    item = session.query(db.ChecklistItemRecord).one()
+    assert item.requires_approval and item.status == "pending"
+    assert not executed
+    assert session.query(db.WorkflowRunRecord).count() == 0
+    rid, item_id = request.id, item.id
+
+    original = api.app.dependency_overrides.get(_actor_from_header)
+    try:
+        api.app.dependency_overrides[_actor_from_header] = lambda: Actor(
+            "foreign-operator", ("automation.operator",), source="bearer", tenant_key="other")
+        assert client.post(f"/onboarding-requests/{rid}/run").status_code == 404
+        api.app.dependency_overrides[_actor_from_header] = lambda: Actor(
+            "bridge-operator", ("automation.operator",), source="bearer", tenant_key="bridge-test")
+        started = client.post(f"/onboarding-requests/{rid}/run")
+        assert started.status_code == 200, started.text
+        assert started.json()["steps"] == []
+        assert worker.run_once() is None
+        approved = client.post(f"/onboarding-requests/{rid}/items/{item_id}/approve")
+        assert approved.status_code == 200, approved.text
+        assert worker.run_once().status == "succeeded"
+        result = client.get(f"/onboarding-requests/{rid}/run")
+        assert result.status_code == 200 and result.json()["status"] == "completed"
+        assert executed == ["bridge-test"]
+        again = bridge.submit(client, endpoint, source.secret, event)
+        assert again["delivery_id"] == first["delivery_id"] and again["delivery_status"] == "succeeded"
+        session.expire_all()
+        assert session.query(db.OnboardingRequestRecord).count() == 1
+        assert session.query(db.WorkflowRunRecord).count() == 1
+    finally:
+        if original is None:
+            api.app.dependency_overrides.pop(_actor_from_header, None)
+        else:
+            api.app.dependency_overrides[_actor_from_header] = original
+
+
+def test_distinct_signed_ticket_events_do_not_collide(client, session):
+    source = _create_event_source(session)
+    trigger = _create_trigger(session, key="t" * 80, source_key=source.key, target_type="ticket")
+    trigger.mapping_json = '{"title":"$event.data.title","requester_id":1}'
+    session.commit()
+    from scripts.bridge_trigger import signed_headers
+
+    endpoint = f"/webhooks/triggers/{trigger.key}"
+    for event_id in ("common-prefix-first", "common-prefix-second", "common-prefix-first"):
+        body = json.dumps({"event_id": event_id, "data": {"title": "Synthetic VPN outage"}}).encode()
+        response = client.post(endpoint, content=body, headers=signed_headers(body, source.secret, int(time.time())))
+        assert response.status_code == 200
+    assert worker.run_once().status == "succeeded"
+    assert worker.run_once().status == "succeeded"
+    assert worker.run_once() is None
+    session.expire_all()
+    receipts = session.query(db.TriggerDeliveryRecord).all()
+    assert len(receipts) == 2 and all(row.status == "succeeded" for row in receipts)
+    ids = {row.request_id for row in receipts}
+    assert len(ids) == 2 and all(len(ticket_id) == 64 for ticket_id in ids)
+    tickets = session.query(db.TicketRecord).all()
+    assert {row.ticket_id for row in tickets} == ids
+    assert all(row.category == "network" and row.priority == "urgent" and row.queue == "it-network" for row in tickets)
+    listed = client.get("/tickets")
+    assert listed.status_code == 200 and {row["ticket_id"] for row in listed.json()} == ids
+
+@pytest.mark.parametrize("requester,title", [(True, "Valid title"), (0, "Valid title"), (2147483648, "Valid title"),
+                                              (1, " "), (1, "a" * 501), (1, None)])
+def test_invalid_trigger_ticket_mapping_fails_without_retry(session, requester, title):
+    source = _create_event_source(session)
+    trigger = _create_trigger(session, source_key=source.key, target_type="ticket")
+    trigger.mapping_json = json.dumps({"requester_id": "$event.data.requester", "title": "$event.data.title"})
+    body = {"data": {"requester": requester, "title": title}}
+    delivery = triggers.record_delivery(session, trigger.key, "invalid-ticket", body, status="queued")
+    jobs.enqueue_job(session, job_type=jobs.JOB_TRIGGER_EXECUTE, payload={
+        "delivery_id": delivery.id, "trigger_key": trigger.key, "event_id": delivery.event_id, "event_payload": body,
+    })
+    session.commit()
+    assert worker.run_once().status == "failed"
+    session.expire_all()
+    assert session.query(db.TriggerDeliveryRecord).one().status == "failed"
+    assert session.query(db.TicketRecord).count() == 0

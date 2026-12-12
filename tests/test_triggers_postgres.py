@@ -325,3 +325,54 @@ def test_pg_stale_trigger_owner_cannot_change_receipt_or_create_target(pg_sessio
         assert worker._execute_job(second, new) == "succeeded"
         assert second.get(db.TriggerDeliveryRecord, receipt_id).status == "succeeded"
         assert second.query(db.OnboardingRequestRecord).count() == 1
+
+def test_pg_trigger_ticket_id_fits_column_and_uses_full_event_identity(pg_session):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    _create_event_source(pg_session)
+    trigger = _create_trigger(pg_session, key="t" * 80, target_type="ticket")
+    trigger.mapping_json = '{"title":"$event.data.title","requester_id":1}'
+    body = {"data": {"title": "Synthetic ticket"}}
+    for identity in ("same-prefix-first", "same-prefix-second"):
+        receipt = triggers.record_delivery(pg_session, trigger.key, identity, body, status="queued")
+        jobs.enqueue_job(pg_session, job_type=jobs.JOB_TRIGGER_EXECUTE, payload={
+            "delivery_id": receipt.id, "trigger_key": trigger.key, "event_id": identity, "event_payload": body,
+        })
+    pg_session.commit()
+    gate = Barrier(2)
+
+    def execute(index):
+        with db.SessionLocal() as session:
+            claimed = jobs.claim_job(session, f"ticket-{index}")
+            assert claimed is not None
+            gate.wait(timeout=10)
+            status = worker._execute_job(session, claimed)
+            if status != "succeeded":
+                session.expire_all()
+                raise AssertionError(session.get(db.WorkflowJobRecord, claimed.id).last_error)
+            return status
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert list(pool.map(execute, range(2))) == ["succeeded", "succeeded"]
+    with db.SessionLocal() as session:
+        receipts = session.query(db.TriggerDeliveryRecord).all()
+        ids = {r.request_id for r in receipts}
+        assert len(ids) == 2 and all(len(ticket_id) == 64 for ticket_id in ids)
+        assert {r.ticket_id for r in session.query(db.TicketRecord).all()} == ids
+        for ticket_id in ("10", "2", "0002", "9" * 64, "DEMO-1"):
+            session.add(db.TicketRecord(ticket_id=ticket_id, requester_id=1, title="Synthetic ticket",
+                                        status="open", priority="normal"))
+        session.commit()
+
+    from fastapi.testclient import TestClient
+
+    from src import api
+
+    with TestClient(api.app) as client:
+        response = client.get("/tickets", params={"limit": 3})
+        assert response.status_code == 200, response.text
+        assert [row["ticket_id"] for row in response.json()] == ["0002", "2", "10"]
+        remainder = client.get("/tickets", params={"limit": 10, "offset": 3})
+        assert remainder.status_code == 200, remainder.text
+        assert [row["ticket_id"] for row in remainder.json()] == ["9" * 64, "DEMO-1", *sorted(ids)]
