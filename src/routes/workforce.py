@@ -942,6 +942,17 @@ def retry_event(event_id: str, actor: Actor = Depends(role_actor("IT_ADMIN")), s
     return {"event_id": event.event_id, "delivery_status": event.delivery_status}
 
 
+@router.post("/automation/events/{event_id}/retry-simulated")
+def retry_simulated_event(
+    event_id: str, actor: Actor = Depends(role_actor("IT_ADMIN")), session: Session = Depends(db.get_session),
+):
+    """Expose recovery in the local console without enabling live provider retries."""
+    if (os.environ.get("FLOWOPS_ENVIRONMENT", "development").lower() != "development"
+            or os.environ.get("FLOWOPS_AUTOMATION_ADAPTER", "simulated").lower() != "simulated"):
+        raise HTTPException(404, "Mock automation requires development and the simulated adapter.")
+    return retry_event(event_id, actor, session)
+
+
 @router.get("/audit")
 def audit(offset: int = Query(0, ge=0), limit: int = Query(100, ge=1, le=200),
           actor: Actor = Depends(role_actor("HR", "MANAGER", "IT_ADMIN")), session: Session = Depends(db.get_session)):

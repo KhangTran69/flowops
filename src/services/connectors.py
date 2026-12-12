@@ -220,19 +220,21 @@ def _watermark_time(value: Any) -> datetime | None:
     return parsed.astimezone(timezone.utc)
 
 
-def _incremental_window(state: dict[str, Any], at: datetime) -> PollWindow | None:
+def _incremental_window(
+    state: dict[str, Any], at: datetime, *, overlap_minutes: int = 5, lag_minutes: int = 2,
+) -> PollWindow | None:
     """Freeze bounds for all pages; only a fully ingested scan advances the watermark."""
     watermark = _watermark_time(state.get("watermark"))
     end = _watermark_time(state.get("window_end"))
     if end is None:
         if state.get("cursor") is not None:
             raise ValueError("Incremental continuation is missing its window.")
-        end = (at.astimezone(timezone.utc) - POLL_WATERMARK_LAG).replace(second=0, microsecond=0)
+        end = (at.astimezone(timezone.utc) - timedelta(minutes=lag_minutes)).replace(second=0, microsecond=0)
         if watermark is not None and end <= watermark:
             return None
     elif watermark is not None and end <= watermark:
         raise ValueError("Invalid incremental polling window.")
-    return PollWindow(watermark - POLL_WATERMARK_OVERLAP if watermark else None, end)
+    return PollWindow(watermark - timedelta(minutes=overlap_minutes) if watermark else None, end)
 
 
 class JiraConnector(SourceConnector):
@@ -608,6 +610,12 @@ def validate_connector_config(
         connector_type not in {"jira", "servicenow"} or not isinstance(config["incremental_polling"], bool)
     ):
         raise ValueError("incremental_polling must be boolean and is supported only for Jira and ServiceNow.")
+    for key, minimum, maximum in (("watermark_overlap_minutes", 5, 1440), ("watermark_lag_minutes", 2, 60)):
+        if key in config and (
+            config.get("incremental_polling") is not True
+            or type(config[key]) is not int or not minimum <= config[key] <= maximum
+        ):
+            raise ValueError(f"{key} requires incremental polling and an integer between {minimum} and {maximum}.")
     if config.get("incremental_polling") is True:
         if config.get("track_updates") is not True or config.get("provider_timezone") != "UTC":
             raise ValueError("Incremental polling requires track_updates=true and provider_timezone=UTC.")
@@ -1313,6 +1321,7 @@ def poll_all_connectors(
             at = _as_utc(lease_clock.sample(session, now))
             if only_due and not connector_due(record, at):
                 continue
+            retry_state = None
             try:
                 with session.begin_nested():
                     if record.tenant_key:
@@ -1331,9 +1340,15 @@ def poll_all_connectors(
                     incremental = config.get("incremental_polling") is True
                     fetch_page = getattr(connector, "fetch_page", None)
                     if incremental:
-                        window = _incremental_window(state, at)
+                        window = _incremental_window(
+                            state, at, overlap_minutes=config.get("watermark_overlap_minutes", 5),
+                            lag_minutes=config.get("watermark_lag_minutes", 2),
+                        )
                         if window is None:
                             continue
+                        # Preserve the current page and bounds even when the
+                        # provider rejects or times out on the very first page.
+                        retry_state = {**state, "config_digest": config_digest, "window_end": window.end.isoformat()}
                         if fetch_page is None:
                             raise ValueError("Connector does not support incremental pages.")
                         events, next_cursor = fetch_page(session, cursor, window=window)
@@ -1372,7 +1387,7 @@ def poll_all_connectors(
             except Exception as error:
                 # Roll back only the savepoint; keep the claim until the
                 # failure/backoff state has been persisted.
-                state = _poll_state(record)
+                state = retry_state if retry_state is not None else _poll_state(record)
                 state["failures"] = min(32, state["failures"] + 1)
                 record.last_polled_at = _as_utc(lease_clock.sample(session, now))
                 record.cursor_json = json.dumps(state)

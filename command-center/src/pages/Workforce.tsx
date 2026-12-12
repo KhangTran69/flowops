@@ -133,8 +133,11 @@ function Assets() {
   </>
 }
 function Automation() {
-  return <><h2 className="text-lg font-semibold mb-3">Automation events</h2><p className="muted mb-3">Delivery and callback completion are separate states. This local console only permits simulated provisioning.</p>
-    <List<WorkforceEvent> path="/workforce/automation/events" rowKey={r=>r.event_id} columns={[{key:'event_id',header:'Event'},{key:'request_id',header:'Request'},{key:'delivery_status',header:'Delivery'},{key:'workflow_status',header:'Workflow'},{key:'attempts',header:'Attempts'},{key:'callback_overdue',header:'Callback overdue',render:r=>r.callback_overdue?'Yes':'No'},{key:'last_error',header:'Last error'}]} actions={(r,reload)=>r.delivery_status==='PENDING'&&<Action label="Simulate provisioning" path={`/workforce/automation/events/${r.event_id}/simulate`} reload={reload}/>}/>
+  return <><h2 className="text-lg font-semibold mb-3">Automation events</h2><p className="muted mb-3">Delivery and callback completion are separate states. This local console only permits simulated provisioning and simulated delivery recovery.</p>
+    <List<WorkforceEvent> path="/workforce/automation/events" rowKey={r=>r.event_id} columns={[{key:'event_id',header:'Event'},{key:'request_id',header:'Request'},{key:'delivery_status',header:'Delivery'},{key:'workflow_status',header:'Workflow'},{key:'attempts',header:'Attempts'},{key:'next_attempt_at',header:'Next attempt',render:r=>fmtDate(r.next_attempt_at)},{key:'delivered_at',header:'Delivered',render:r=>fmtDate(r.delivered_at)},{key:'callback_overdue',header:'Callback overdue',render:r=>r.callback_overdue?'Yes':'No'},{key:'last_error',header:'Last error'}]} actions={(r,reload)=><div className="flex flex-wrap gap-2">
+      {r.delivery_status==='PENDING' && r.workflow_status==='WAITING' && <Action label="Simulate provisioning" path={`/workforce/automation/events/${r.event_id}/simulate`} reload={reload}/>}
+      {(r.delivery_status==='FAILED' || r.workflow_status==='FAILED' || r.callback_overdue) && <Action label="Retry simulated delivery" path={`/workforce/automation/events/${r.event_id}/retry-simulated`} reload={reload}/>}
+    </div>}/>
     <h2 className="text-lg font-semibold mt-6 mb-3">Reminder history</h2><List<WorkforceReminder> path="/workforce/automation/reminders" rowKey={r=>r.event_id} columns={[{key:'event_id',header:'Event'},{key:'task_id',header:'Task'},{key:'outcome',header:'Outcome'},{key:'created_at',header:'Created',render:r=>fmtDate(r.created_at)},{key:'detail',header:'Detail'}]}/>
   </>
 }

@@ -552,3 +552,54 @@ def test_restart_disabled_connector_replays_without_duplicate_events(client, mon
     assert calls == [None, None]
     with db.SessionLocal() as session:
         assert session.query(db.EventRecord).count() == 1
+
+def test_restart_incremental_window_keeps_watermark_and_deduplicates(client, monkeypatch):
+    import hashlib
+    import json
+    from datetime import datetime, timezone
+
+    at = datetime(2026, 12, 12, 12, 15, tzinfo=timezone.utc)
+    config = '{"incremental_polling":true}'
+    with db.SessionLocal() as session:
+        row = db.ConnectorRecord(name="Incremental", connector_type="jira", kind="polling", enabled=True,
+                                 config_json=config)
+        row.cursor_json = json.dumps({
+            "watermark": "2026-12-12T12:00:00+00:00",
+            "window_end": "2026-12-12T12:10:00+00:00",
+            "cursor": "expired-token", "failures": 3,
+            "config_digest": hashlib.sha256(config.encode()).hexdigest(),
+        })
+        session.add(row)
+        session.commit()
+        cid = row.id
+    path = f"/connectors/{cid}/restart-window"
+    assert client.post(path).status_code == 409
+    with db.SessionLocal() as session:
+        row = session.get(db.ConnectorRecord, cid)
+        row.enabled = False
+        session.commit()
+    assert client.post(path).status_code == 200
+    with db.SessionLocal() as session:
+        row = session.get(db.ConnectorRecord, cid)
+        state = connectors._poll_state(row)
+        assert state["watermark"] == "2026-12-12T12:00:00+00:00"
+        assert state["window_end"] == "2026-12-12T12:10:00+00:00"
+        assert state["cursor"] is None and state["failures"] == 0 and not row.enabled
+        audit = session.query(db.ExecutionLogRecord).filter_by(action="connector.window_restarted").one()
+        assert audit.actor_subject and "expired-token" not in audit.detail
+        row.enabled = True
+        session.commit()
+    seen = []
+
+    class Paged:
+        def fetch_page(self, session, cursor, *, window):
+            seen.append((cursor, window))
+            return [connectors.NormalizedEvent("jira", "issue_revision_observed", "stable-revision", {})], None
+
+    monkeypatch.setattr(connectors, "build_connector", lambda *a, **kw: Paged())
+    assert connectors.poll_all_connectors(at, only_due=False) == 1
+    assert seen[0][0] is None
+    assert seen[0][1].end == datetime(2026, 12, 12, 12, 10, tzinfo=timezone.utc)
+    assert connectors.poll_all_connectors(at, only_due=False) == 0
+    with db.SessionLocal() as session:
+        assert session.query(db.EventRecord).count() == 1
