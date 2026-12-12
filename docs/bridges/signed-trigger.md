@@ -1,0 +1,53 @@
+# Signed HR trigger bridge
+
+Scope: a dedicated administrator-configured FlowOps webhook trigger for an
+isolated tenant and a published onboarding definition. Use simulated adapters
+until the real-provider gates have been independently accepted.
+
+1. Create a tenant-scoped event source and rotate its secret through the
+   existing administrator API. Store the signing credential in the bridge
+   secret store; do not use it as the inbound HR authentication credential.
+2. Configure trigger key `bridge-new-hire`, schedule kind `webhook`, target
+   `onboarding_request`, and an approved published definition. Map:
+   `employee_name` to `$event.data.name`, `employee_email` to
+   `$event.data.email`, `department` to `$event.data.department`, and a fixed
+   authorized numeric requester_id. The source determines tenant scope.
+3. The authenticated producer sends the [shared event schema](../../flows/signed-hr-event.schema.json).
+   Event IDs identify the original HR submission, not the bridge or attempt.
+   No tenant, target URL, approval flag or requester identity is taken from
+   input. An example uses synthetic data only:
+
+   ```json
+   {"event_id":"hr-demo-001","data":{"name":"Synthetic Hire","email":"hire@example.test","department":"IT"}}
+   ```
+
+4. n8n: import the inactive v2 Crypto workflow, bind distinct ingress and
+   signing credentials, replace the fixed placeholder endpoint, and confirm
+   redirect rejection and HTTPS validation. Do not store payloads or secrets in
+   execution logs. Crypto node documentation:
+   https://docs.n8n.io/integrations/builtin/core-nodes/n8n-nodes-base.crypto/
+5. Power Automate and Rewst: bind an approved signing-runner integration with
+   `FLOWOPS_BRIDGE_TRIGGER_URL` and `FLOWOPS_BRIDGE_TRIGGER_SECRET` set in its
+   secret environment. Run `python -m scripts.bridge_trigger` with JSON stdin.
+   The script prints only a receipt or a sanitized error. Local HTTP requires
+   explicit loopback opt-in. Never pass secrets or HR JSON via command-line
+   arguments. Use the reference workflow and export the native artifact from
+   the configured workspace after acceptance; no native package is fabricated.
+6. A 202 from the n8n bridge or runner exit 0 means FlowOps accepted or
+   recognized a receipt. Confirm delivery status and created request via the
+   authenticated operator views. Starting the workflow and completing
+   approval-gated steps remain explicit authorized actions.
+7. For uncertain delivery, inspect the receipt and job, then retry the same
+   event ID with a fresh timestamp if appropriate. Exit 75 marks a transient
+   or uncertain result; exit 2 is a stop/reconciliation condition. Never retry
+   a failed/skipped receipt by inventing a new event ID. Do not log raw
+   response bodies, signatures or secrets.
+
+Sandbox acceptance: authenticated ingress rejects missing credentials;
+same submission twice creates one delivery and request; different submission
+IDs create separate requests; incorrect/expired signatures fail; redirect,
+timeout, failed receipt and malformed input are not reported as accepted;
+the resulting request is scoped to the source tenant and retains its
+published definition and approval gates. Capture sanitized IDs, status,
+platform/version and date; independently test each actual imported flow.
+Offline tests validate the HTTP and flow logic, not native platform execution.

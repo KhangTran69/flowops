@@ -24,7 +24,7 @@ from sqlalchemy import Integer, cast, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from src import ai_agent, db, idempotency
+from src import ai_agent, db, idempotency, outbox
 from src.api import (  # noqa: E402
     IDEMPOTENCY_SCOPE_TICKET,
     _complete_idempotency_key,
@@ -102,15 +102,13 @@ def _notify(event: str, ticket: Ticket, run_id: str, session: Session) -> None:
         detail=detail,
     )
     if not delivery.success:
-        session.add(
-            db.NotificationOutboxRecord(
-                url=webhook_url,
-                payload_json=json.dumps(payload, separators=(",", ":")),
-                ticket_id=ticket.ticket_id,
-                status="pending",
-                attempts=delivery.attempts,
-                last_error=delivery.last_error,
-            )
+        outbox.enqueue_delivery(
+            session,
+            url=webhook_url,
+            payload_json=json.dumps(payload, separators=(",", ":")),
+            ticket_id=ticket.ticket_id,
+            attempts=delivery.attempts,
+            last_error=delivery.last_error,
         )
 
 

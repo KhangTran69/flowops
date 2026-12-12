@@ -49,7 +49,7 @@ import socket
 import time
 import uuid
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -59,7 +59,7 @@ from sqlalchemy import or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from src import db, expressions, scheduler
+from src import db, expressions, lease_clock, outbox, scheduler
 from src.deps import _new_run_id
 from src.schemas import OnboardingRequestIn
 
@@ -193,6 +193,50 @@ def _jira_revision(value: Any) -> str:
     return updated.astimezone(timezone.utc).isoformat()
 
 
+# Provider timestamps are minute-aligned because Jira JQL has minute precision.
+# The overlap is intentionally replayed; revision fingerprints suppress repeats.
+POLL_WATERMARK_LAG = timedelta(minutes=2)
+POLL_WATERMARK_OVERLAP = timedelta(minutes=5)
+
+
+@dataclass(frozen=True)
+class PollWindow:
+    start: datetime | None
+    end: datetime
+
+    def check(self, stamp: datetime) -> None:
+        if stamp >= self.end or (self.start is not None and stamp < self.start):
+            raise ValueError("Provider returned a revision outside the polling window.")
+
+
+def _watermark_time(value: Any) -> datetime | None:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError("Invalid connector watermark.")
+    parsed = datetime.fromisoformat(value)
+    if parsed.tzinfo is None or parsed.utcoffset() != timedelta(0) or parsed.second or parsed.microsecond:
+        raise ValueError("Invalid connector watermark.")
+    return parsed.astimezone(timezone.utc)
+
+
+def _incremental_window(
+    state: dict[str, Any], at: datetime, *, overlap_minutes: int = 5, lag_minutes: int = 2,
+) -> PollWindow | None:
+    """Freeze bounds for all pages; only a fully ingested scan advances the watermark."""
+    watermark = _watermark_time(state.get("watermark"))
+    end = _watermark_time(state.get("window_end"))
+    if end is None:
+        if state.get("cursor") is not None:
+            raise ValueError("Incremental continuation is missing its window.")
+        end = (at.astimezone(timezone.utc) - timedelta(minutes=lag_minutes)).replace(second=0, microsecond=0)
+        if watermark is not None and end <= watermark:
+            return None
+    elif watermark is not None and end <= watermark:
+        raise ValueError("Invalid incremental polling window.")
+    return PollWindow(watermark - timedelta(minutes=overlap_minutes) if watermark else None, end)
+
+
 class JiraConnector(SourceConnector):
     """Polls the Jira REST search API using a saved JQL query."""
 
@@ -208,9 +252,17 @@ class JiraConnector(SourceConnector):
     def fetch_events(self, session: Session) -> list[NormalizedEvent]:
         return self.fetch_page(session, None)[0]
 
-    def fetch_page(self, session: Session, cursor: str | None) -> tuple[list[NormalizedEvent], str | None]:
+    def fetch_page(
+        self, session: Session, cursor: str | None, *, window: PollWindow | None = None,
+    ) -> tuple[list[NormalizedEvent], str | None]:
+        jql = self.jql
+        if window is not None:
+            clauses = [f"({jql})", f'updated < "{window.end:%Y/%m/%d %H:%M}"']
+            if window.start is not None:
+                clauses.append(f'updated >= "{window.start:%Y/%m/%d %H:%M}"')
+            jql = " AND ".join(clauses) + " ORDER BY updated ASC, key ASC"
         params: dict[str, str | int] = {
-            "jql": self.jql, "maxResults": MAX_POLL_RECORDS,
+            "jql": jql, "maxResults": MAX_POLL_RECORDS,
             "fields": "summary,status,priority,assignee,description,updated",
         }
         if cursor:
@@ -236,6 +288,10 @@ class JiraConnector(SourceConnector):
             fields = issue.get("fields", {})
             object_id = str(issue["id"])
             revision = _jira_revision(fields.get("updated")) if self.track_updates else None
+            if window is not None:
+                if revision is None:
+                    raise ValueError("Incremental polling requires revision tracking.")
+                window.check(datetime.fromisoformat(revision))
             events.append(
                 NormalizedEvent(
                     source=self.name,
@@ -269,17 +325,25 @@ class ServiceNowConnector(SourceConnector):
     def fetch_events(self, session: Session) -> list[NormalizedEvent]:
         return self.fetch_page(session, None)[0]
 
-    def fetch_page(self, session: Session, cursor: str | None) -> tuple[list[NormalizedEvent], str | None]:
+    def fetch_page(
+        self, session: Session, cursor: str | None, *, window: PollWindow | None = None,
+    ) -> tuple[list[NormalizedEvent], str | None]:
         # Keyset scan, not offset pagination: inserts/deletions cannot shift
         # the next page. Existing event identity remains the incident number.
         if cursor is not None and not re.fullmatch(r"[0-9a-f]{32}", cursor):
             raise ValueError("Invalid ServiceNow continuation key.")
         query = "ORDERBYsys_id" if cursor is None else f"sys_id>{cursor}^ORDERBYsys_id"
+        if window is not None:
+            clauses = [f"sys_updated_on<{window.end:%Y-%m-%d %H:%M:%S}"]
+            if window.start is not None:
+                clauses.append(f"sys_updated_on>={window.start:%Y-%m-%d %H:%M:%S}")
+            query = "^".join([*clauses, query])
         response = requests.get(
             f"{self.instance_url}/api/now/table/incident",
             auth=(self.username, self.password),
             headers={"Accept": "application/json"},
             params={"sysparm_limit": MAX_POLL_RECORDS, "sysparm_query": query,
+                    **({"sysparm_display_value": "false"} if window is not None else {}),
                     "sysparm_fields": ("sys_id,number,state,severity,assigned_to,short_description,"
                                        "description,sys_mod_count,sys_updated_on")},
             timeout=15,
@@ -304,6 +368,10 @@ class ServiceNowConnector(SourceConnector):
                     raise ValueError("ServiceNow revision fields missing or invalid.")
                 updated_at = datetime.strptime(updated, "%Y-%m-%d %H:%M:%S")
                 revision = f"{int(count)}:{updated_at.isoformat()}"
+                if window is not None:
+                    window.check(updated_at.replace(tzinfo=timezone.utc))
+            elif window is not None:
+                raise ValueError("Incremental polling requires revision tracking.")
             events.append(
                 NormalizedEvent(
                     source=self.name,
@@ -320,7 +388,10 @@ class ServiceNowConnector(SourceConnector):
                     description=rec.get("description") or "",
                 )
             )
-        return events, previous if len(records) == MAX_POLL_RECORDS else None
+        # In incremental mode, confirm exhaustion with an empty page even
+        # after a short page. ACL filtering can reduce a provider page size.
+        more = bool(records) if window is not None else len(records) == MAX_POLL_RECORDS
+        return events, previous if more else None
 
 
 class SlackConnector(SourceConnector):
@@ -535,6 +606,23 @@ def validate_connector_config(
     if "track_updates" in config and (connector_type not in {"jira", "servicenow"}
                                       or not isinstance(config["track_updates"], bool)):
         raise ValueError("track_updates must be boolean and is supported only for Jira and ServiceNow.")
+    if "incremental_polling" in config and (
+        connector_type not in {"jira", "servicenow"} or not isinstance(config["incremental_polling"], bool)
+    ):
+        raise ValueError("incremental_polling must be boolean and is supported only for Jira and ServiceNow.")
+    for key, minimum, maximum in (("watermark_overlap_minutes", 5, 1440), ("watermark_lag_minutes", 2, 60)):
+        if key in config and (
+            config.get("incremental_polling") is not True
+            or type(config[key]) is not int or not minimum <= config[key] <= maximum
+        ):
+            raise ValueError(f"{key} requires incremental polling and an integer between {minimum} and {maximum}.")
+    if config.get("incremental_polling") is True:
+        if config.get("track_updates") is not True or config.get("provider_timezone") != "UTC":
+            raise ValueError("Incremental polling requires track_updates=true and provider_timezone=UTC.")
+        if connector_type == "jira":
+            jql = config.get("jql")
+            if not isinstance(jql, str) or not jql.strip() or re.search(r"\border\s+by\b", jql, re.IGNORECASE):
+                raise ValueError("Incremental Jira JQL must be a nonempty filter without ORDER BY.")
     for key in CONNECTOR_SECRET_SUFFIXES.get(connector_type, {}):
         expected = _connector_secret_env_name(connector_type, key, tenant_key)
         if config.get(key) != expected:
@@ -964,15 +1052,10 @@ def _fire_notify(
         "tenant": event.tenant_key,
         "payload": event.payload,
     }
-    session.add(
-        db.NotificationOutboxRecord(
-            url=url,
-            payload_json=json.dumps(payload, separators=(",", ":")),
-            ticket_id=None,
-            status="pending",
-            attempts=0,
-            last_error=None,
-        )
+    outbox.enqueue_delivery(
+        session,
+        url=url,
+        payload_json=json.dumps(payload, separators=(",", ":")),
     )
     db.log_execution(
         session,
@@ -1146,6 +1229,7 @@ def _poll_state(record: "db.ConnectorRecord") -> dict[str, Any]:
     if not isinstance(state, dict):
         state = {}
     return {
+        **{key: state[key] for key in ("watermark", "window_end") if key in state},
         "failures": max(0, _safe_int(state.get("failures"))),
         "last_batch": max(0, _safe_int(state.get("last_batch"))),
         "cursor": state.get("cursor") if isinstance(state.get("cursor"), str) else None,
@@ -1200,11 +1284,11 @@ def poll_all_connectors(
     recorded in the execution log for the operator console and push the
     connector's next attempt back exponentially.
     """
-    at = _as_utc(now or datetime.now(timezone.utc))
     count = 0
     session = db.SessionLocal()
     try:
         db._ensure_tables()
+        at = _as_utc(lease_clock.sample(session, now))
         query = select(db.ConnectorRecord).where(
             db.ConnectorRecord.enabled.is_(True),
             db.ConnectorRecord.kind == "polling",
@@ -1232,24 +1316,43 @@ def poll_all_connectors(
             if session.get_bind().dialect.name == "postgresql":
                 query = query.with_for_update(skip_locked=True)
             record = session.execute(query).scalar_one_or_none()
-            if record is None or (only_due and not connector_due(record, at)):
+            if record is None:
                 continue
+            at = _as_utc(lease_clock.sample(session, now))
+            if only_due and not connector_due(record, at):
+                continue
+            retry_state = None
             try:
                 with session.begin_nested():
                     if record.tenant_key:
                         tenant = session.get(db.TenantRecord, record.tenant_key)
                         if tenant is None or not tenant.active:
                             raise ValueError("Connector tenant is missing or inactive.")
-                    connector = build_connector(
-                        record.connector_type,
-                        json.loads(record.config_json or "{}"),
-                        tenant_key=record.tenant_key,
-                    )
+                    config = json.loads(record.config_json or "{}")
+                    connector = build_connector(record.connector_type, config, tenant_key=record.tenant_key)
                     state = _poll_state(record)
                     config_digest = hashlib.sha256((record.config_json or "{}").encode()).hexdigest()
                     cursor = state["cursor"] if state["config_digest"] == config_digest else None
+                    if state["config_digest"] != config_digest:
+                        state.pop("watermark", None)
+                        state.pop("window_end", None)
+                        state["cursor"] = None
+                    incremental = config.get("incremental_polling") is True
                     fetch_page = getattr(connector, "fetch_page", None)
-                    if fetch_page is None:
+                    if incremental:
+                        window = _incremental_window(
+                            state, at, overlap_minutes=config.get("watermark_overlap_minutes", 5),
+                            lag_minutes=config.get("watermark_lag_minutes", 2),
+                        )
+                        if window is None:
+                            continue
+                        # Preserve the current page and bounds even when the
+                        # provider rejects or times out on the very first page.
+                        retry_state = {**state, "config_digest": config_digest, "window_end": window.end.isoformat()}
+                        if fetch_page is None:
+                            raise ValueError("Connector does not support incremental pages.")
+                        events, next_cursor = fetch_page(session, cursor, window=window)
+                    elif fetch_page is None:
                         events, next_cursor = connector.fetch_events(session), None
                     else:
                         events, next_cursor = fetch_page(session, cursor)
@@ -1268,19 +1371,25 @@ def poll_all_connectors(
                     # Successful rows commit even if a peer fails. In that case
                     # replay the same page and let event fingerprints dedupe.
                     state["cursor"] = cursor if failed else next_cursor
+                    if incremental and window is not None:
+                        if not failed and next_cursor is None:
+                            state["watermark"] = window.end.isoformat()
+                            state.pop("window_end", None)
+                        else:
+                            state["window_end"] = window.end.isoformat()
                     state["config_digest"] = config_digest
                     state["failures"] = min(32, state["failures"] + 1) if failed else 0
                     state["last_batch"] = len(events)
                     record.cursor_json = json.dumps(state)
-                    record.last_polled_at = at
+                    record.last_polled_at = _as_utc(lease_clock.sample(session, now))
                 session.commit()
                 count += ingested
             except Exception as error:
                 # Roll back only the savepoint; keep the claim until the
                 # failure/backoff state has been persisted.
-                state = _poll_state(record)
+                state = retry_state if retry_state is not None else _poll_state(record)
                 state["failures"] = min(32, state["failures"] + 1)
-                record.last_polled_at = at
+                record.last_polled_at = _as_utc(lease_clock.sample(session, now))
                 record.cursor_json = json.dumps(state)
                 db.log_execution(
                     session, run_id=_new_run_id(), action="connector.poll_failed",

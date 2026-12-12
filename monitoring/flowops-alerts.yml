@@ -43,6 +43,20 @@ groups:
           severity: warning
         annotations:
           summary: "Expired notification delivery ownership requires reconciliation"
+      - alert: FlowOpsExpiredWorkLease
+        expr: max by (kind) (flowops_expired_work_leases) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Expired work ownership requires reconciliation"
+      - alert: FlowOpsOverdueSlaTimer
+        expr: max(flowops_overdue_sla_timers) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "SLA timers remain overdue and pending"
       - alert: FlowOpsSharedAdmissionUnavailable
         expr: sum(increase(flowops_rate_limit_decisions_total{outcome="unavailable"}[5m])) > 0
         for: 5m

@@ -23,9 +23,11 @@ from datetime import time as datetime_time
 from typing import Any
 
 from sqlalchemy import select, update
+from sqlalchemy.dialects.postgresql import insert as postgres_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
 
-from src import db
+from src import db, lease_clock
 
 VALID_TARGET_TYPES = ("onboarding_request", "offboarding_request", "ticket")
 VALID_SCHEDULE_KINDS = ("webhook", "interval", "daily")
@@ -263,6 +265,8 @@ def lease_trigger(
     session: Session,
     trigger_key: str,
     lease_duration_seconds: int = 60,
+    *,
+    now: datetime | None = None,
 ) -> str | None:
     """Atomically acquire a lease on a trigger to prevent double-firing.
 
@@ -272,7 +276,7 @@ def lease_trigger(
     if trigger is None or not trigger.active:
         return None
 
-    now = db.utcnow()
+    now = lease_clock.sample(session, now)
     lease_expires = trigger.last_fired_at or trigger.created_at
     if lease_expires.tzinfo is None:
         lease_expires = lease_expires.replace(tzinfo=timezone.utc)
@@ -301,6 +305,48 @@ def lease_trigger(
     return token
 
 
+def claim_delivery(
+    session: Session,
+    trigger_key: str,
+    event_id: str,
+    payload: dict[str, Any],
+    status: str = "received",
+    request_id: str | None = None,
+    error: str | None = None,
+) -> tuple[db.TriggerDeliveryRecord, bool]:
+    """Reserve a delivery in the caller's transaction; only its creator may enqueue."""
+    table = db.TriggerDeliveryRecord.__table__
+    dialect = session.get_bind().dialect.name
+    if dialect == "postgresql":
+        insert = postgres_insert(table)
+    elif dialect == "sqlite":
+        insert = sqlite_insert(table)
+    else:
+        raise RuntimeError(f"Trigger delivery does not support database dialect {dialect!r}.")
+    stmt = insert.values(
+        trigger_key=trigger_key,
+        event_id=event_id,
+        payload_json=json.dumps(payload, separators=(",", ":")),
+        status=status,
+        request_id=request_id,
+        error=error,
+        received_at=lease_clock.sample(session),
+    ).on_conflict_do_nothing(index_elements=[table.c.trigger_key, table.c.event_id])
+    if dialect == "postgresql":
+        created = session.execute(stmt.returning(table.c.id)).scalar_one_or_none() is not None
+    else:
+        created = session.execute(stmt).rowcount == 1
+    # A separate SELECT sees the winning committed row in PostgreSQL's default
+    # READ COMMITTED isolation even if the conflicting insert had to wait.
+    delivery = session.execute(
+        select(db.TriggerDeliveryRecord).where(
+            db.TriggerDeliveryRecord.trigger_key == trigger_key,
+            db.TriggerDeliveryRecord.event_id == event_id,
+        ).execution_options(populate_existing=True)
+    ).scalar_one()
+    return delivery, created
+
+
 def record_delivery(
     session: Session,
     trigger_key: str,
@@ -310,33 +356,8 @@ def record_delivery(
     request_id: str | None = None,
     error: str | None = None,
 ) -> db.TriggerDeliveryRecord:
-    """Record a trigger delivery, handling deduplication.
-
-    If a delivery with the same (trigger_key, event_id) exists, return it
-    instead of creating a duplicate.
-    """
-    existing = session.execute(
-        select(db.TriggerDeliveryRecord).where(
-            db.TriggerDeliveryRecord.trigger_key == trigger_key,
-            db.TriggerDeliveryRecord.event_id == event_id,
-        )
-    ).scalar_one_or_none()
-
-    if existing:
-        return existing
-
-    delivery = db.TriggerDeliveryRecord(
-        trigger_key=trigger_key,
-        event_id=event_id,
-        payload_json=json.dumps(payload, separators=(",", ":")),
-        status=status,
-        request_id=request_id,
-        error=error,
-        received_at=db.utcnow(),
-    )
-    session.add(delivery)
-    session.flush()
-    return delivery
+    """Compatibility helper for callers that do not enqueue a job."""
+    return claim_delivery(session, trigger_key, event_id, payload, status, request_id, error)[0]
 
 
 def update_delivery(
@@ -352,7 +373,7 @@ def update_delivery(
         delivery.request_id = request_id
     if error is not None:
         delivery.error = error
-    delivery.processed_at = db.utcnow()
+    delivery.processed_at = lease_clock.sample(session)
     session.flush()
 
 
@@ -440,8 +461,7 @@ def tick_scheduler(
     commit=False to group the leases with related work in the caller's
     transaction.
     """
-    if now is None:
-        now = db.utcnow()
+    now = lease_clock.sample(session, now)
 
     triggers = session.execute(
         select(db.TriggerRecord).where(
@@ -460,7 +480,7 @@ def tick_scheduler(
         if trigger.schedule_kind == "daily" and not is_due_daily(trigger, now):
             continue
 
-        token = lease_trigger(session, trigger.key)
+        token = lease_trigger(session, trigger.key, now=now)
         if token is None:
             continue
 

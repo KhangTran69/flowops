@@ -17,7 +17,7 @@ uses a 15-second request timeout and rejects redirects. Jira Cloud uses enhanced
 validated sys_id keyset scan. One page is processed per poll. The checkpoint
 commits with successful ingestion; partial failures replay that page, with
 stable fingerprints suppressing duplicates. Configuration changes reset the
-scan. A completed scan starts over on the next poll. This preserves existing
+scan. By default a completed scan starts over on the next poll; the opt-in incremental mode below restricts later scans. This preserves existing
 first-seen object identity; it is not a change-data capture watermark and does
 not guarantee every intermediate provider update. Before enabling real sources,
 validate token expiration, JQL scope, ACL-limited pages and pagination in a
@@ -45,7 +45,7 @@ and do not reuse IDs for unrelated deliveries.
    then compare provider event IDs to persisted fingerprints. Reconcile
    uncertain external effects before any manual retry.
 5. Escalate persistent backlog or lost provider events; current polling is
-   bounded and has resumable scan checkpoints, not a change-data watermark. Database deduplication
+   bounded and supports resumable scans and opt-in timestamp watermarks. Database deduplication
    does not establish exactly-once external delivery.
 
 PostgreSQL coordinates competing pollers with row locks; SQLite remains
@@ -102,3 +102,71 @@ The next poll starts at the first page. Replayed historical identities are
 deduplicated; previously unseen revisions may still trigger new actions.
 Do not assume a restarted scan recovers deleted or overwritten revisions.
 The audit records the administrator and connector ID, not the opaque token.
+
+## Opt-in incremental polling
+
+After reviewing existing trigger rules, set `track_updates: true`,
+`incremental_polling: true` and `provider_timezone: "UTC"` on a disabled Jira
+or ServiceNow connector. Configure the provider integration account's actual
+timezone to UTC and verify that in the provider sandbox before enabling it.
+The field is an operator declaration, not independent proof of provider setup.
+Jira JQL must be a filter without ORDER BY; FlowOps supplies its own ordering.
+
+The first scan covers matching records older than a database-clock cutoff
+(two-minute lag, rounded down to the minute). The scan keeps that cutoff
+until every page has been ingested. The next scan queries only updates in a
+new bounded window starting five minutes before the completed cutoff.
+A provider failure or failed event leaves the previous checkpoint intact;
+the same page and bounds are retried. ServiceNow uses sys_id keyset pages
+inside the timestamp range and confirms exhaustion with an empty page.
+A response with an out-of-range revision fails closed. Clock regression
+does not move a completed watermark backwards. Disabling/re-enabling an
+unchanged connector retains progress; configuration changes or an explicitly
+authorized restart clear it and can cause a historical scan.
+
+The fixed overlap accommodates limited index delay and timestamp ties, but
+does not guarantee recovery of arbitrary late visibility, ACL omissions,
+deleted objects or intermediate overwritten revisions. Compare sandbox
+provider records and stored revision fingerprints before real operation.
+Slack, Teams and generic connectors are inbound webhooks; their established
+stable delivery identities are retained, and no polling cursor is applicable.
+No provider credentials or live endpoint are used in CI.
+
+## Signed workflow trigger receipt
+
+For `/webhooks/triggers/{trigger_key}`, the signed event ID uniquely reserves
+a delivery. Only the transaction inserting that delivery enqueues its job
+and writes the receipt audit; a concurrent replay returns the original
+delivery ID and status. If enqueue or audit fails, the transaction rolls
+back and the same signed event can be retried. Scheduled delivery uses the
+same reservation. This protects the intake transaction, not downstream
+external exactly-once effects. Reconcile the delivery and its job before
+retrying an uncertain provider action. Re-sign delayed retries with a current
+timestamp and the same event ID; never generate a new ID just to retry.
+
+Job failure, retry, cancellation and exhausted-lease recovery now update the
+matching receipt in the same transaction, after fencing the job. A committed
+successful receipt is never downgraded by a duplicate job. Cancelling a queued
+job marks its logical receipt skipped; historical duplicate jobs for that
+receipt cannot reopen it. A failed receipt can be retried using the existing
+authorized job retry; a skipped receipt cannot. Reconcile the original HR
+submission before creating any genuinely new event. Legacy mismatched job
+identities do not mutate another receipt.
+
+For an incomplete incremental window with an expired continuation token,
+prefer `POST /connectors/{connector_id}/restart-window` after disabling the
+connector. This keeps both the completed watermark and frozen upper bound,
+clears only the page token and backoff, and requires the same administrator
+and tenant scope as full restart. It does not enable the connector or
+dispatch provider work. Re-enable only after reviewing rules and provider
+access. The first page is replayed with the same window; observed revisions
+are deduplicated.
+
+Optional configuration `watermark_overlap_minutes` (5–1440, default 5) and
+`watermark_lag_minutes` (2–60, default 2) permits a reviewed delay budget
+for a provider sandbox. Values must be integers and incremental mode must be
+enabled. Editing configuration still resets the historical scan checkpoint,
+so review rule effects first. The bounds remain fixed across a failed first
+fetch, failed later page, and operator restart of the same window. Larger
+overlap increases replay volume and does not guarantee recovery of all
+provider-side late visibility or deleted/overwritten records.

@@ -27,6 +27,10 @@ def pg_session():
         session.rollback()
     finally:
         session.close()
+        # CI runs queue benchmarks against this disposable database after
+        # the last trigger test. Reset committed fixtures, retaining schema.
+        db.Base.metadata.drop_all(bind=db.engine)
+        db.Base.metadata.create_all(bind=db.engine)
 
 
 def _create_event_source(session, key="pg-test-source"):
@@ -199,3 +203,125 @@ def test_pg_concurrent_scheduler_prevents_double_fire(pg_session):
 
     assert len(ticks1) == 1
     assert len(ticks2) == 0
+
+@pytest.mark.parametrize("skew_hours", [-6, 6])
+def test_pg_schedule_clock_skew_cannot_advance_or_delay_trigger(pg_session, monkeypatch, skew_hours):
+    from datetime import timedelta
+
+    from sqlalchemy import func, select
+
+    _create_event_source(pg_session)
+    trigger = _create_trigger(pg_session)
+    actual = pg_session.execute(select(func.clock_timestamp())).scalar_one()
+    trigger.schedule_kind = "interval"
+    trigger.interval_seconds = 60
+    trigger.last_fired_at = actual - timedelta(seconds=10)
+    pg_session.commit()
+    monkeypatch.setattr(db, "utcnow", lambda: actual + timedelta(hours=skew_hours))
+    assert triggers.tick_scheduler(pg_session) == []
+    trigger.last_fired_at = actual - timedelta(seconds=120)
+    pg_session.commit()
+    ticks = triggers.tick_scheduler(pg_session)
+    assert len(ticks) == 1
+    assert actual <= trigger.last_fired_at <= pg_session.execute(select(func.clock_timestamp())).scalar_one()
+    assert triggers.tick_scheduler(pg_session) == []
+
+def test_pg_concurrent_signed_webhook_reserves_one_delivery_and_job(pg_session, monkeypatch):
+    import hashlib
+    import hmac
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    from fastapi.testclient import TestClient
+
+    from src import api
+
+    source = _create_event_source(pg_session)
+    trigger = _create_trigger(pg_session)
+    payload = b'{"event_id":"concurrent-receipt","data":{"name":"Synthetic"}}'
+    timestamp = str(int(time.time()))
+    signature = hmac.new(source.secret.encode(), timestamp.encode() + b"." + payload, hashlib.sha256).hexdigest()
+    headers = {"X-FlowOps-Timestamp": timestamp, "X-FlowOps-Signature": "sha256=" + signature}
+    path = f"/webhooks/triggers/{trigger.key}"
+    pg_session.rollback()
+    gate = Barrier(2)
+    original = triggers.verify_signature
+
+    def synchronized_verify(*args, **kwargs):
+        valid = original(*args, **kwargs)
+        gate.wait(timeout=10)
+        return valid
+
+    monkeypatch.setattr(triggers, "verify_signature", synchronized_verify)
+    with TestClient(api.app) as client, ThreadPoolExecutor(max_workers=2) as pool:
+        replies = list(pool.map(lambda _: client.post(path, content=payload, headers=headers), range(2)))
+    assert all(reply.status_code == 200 for reply in replies), [reply.text for reply in replies]
+    assert sorted(reply.json()["status"] for reply in replies) == ["queued", "replayed"]
+    assert len({reply.json()["delivery_id"] for reply in replies}) == 1
+    with db.SessionLocal() as session:
+        assert session.query(db.TriggerDeliveryRecord).count() == 1
+        assert session.query(db.WorkflowJobRecord).filter_by(job_type=jobs.JOB_TRIGGER_EXECUTE).count() == 1
+        assert session.query(db.ExecutionLogRecord).filter_by(action="trigger.delivery.received").count() == 1
+
+def test_pg_duplicate_trigger_jobs_serialize_on_receipt(pg_session):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    _create_event_source(pg_session)
+    _create_definition(pg_session)
+    trigger = _create_trigger(pg_session, definition_key="pg-test-def")
+    body = {"data": {"name": "Synthetic", "email": "synthetic@example.test", "department": "IT"}}
+    receipt = triggers.record_delivery(pg_session, trigger.key, "legacy-duplicate", body, status="queued")
+    payload = {"delivery_id": receipt.id, "trigger_key": trigger.key, "event_id": receipt.event_id, "event_payload": body}
+    for _ in range(2):
+        jobs.enqueue_job(pg_session, job_type=jobs.JOB_TRIGGER_EXECUTE, payload=payload)
+    pg_session.commit()
+    gate = Barrier(2)
+
+    def execute(index):
+        with db.SessionLocal() as session:
+            claimed = jobs.claim_job(session, f"legacy-{index}")
+            assert claimed is not None
+            gate.wait(timeout=10)
+            return worker._execute_job(session, claimed)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert list(pool.map(execute, range(2))) == ["succeeded", "succeeded"]
+    with db.SessionLocal() as session:
+        assert session.query(db.OnboardingRequestRecord).count() == 1
+        assert session.query(db.ExecutionLogRecord).filter_by(action="trigger.delivery.succeeded").count() == 1
+        assert session.query(db.WorkflowJobRecord).filter_by(status="succeeded").count() == 2
+
+def test_pg_stale_trigger_owner_cannot_change_receipt_or_create_target(pg_session):
+    from datetime import timedelta
+
+    from sqlalchemy import func, select
+
+    _create_event_source(pg_session)
+    _create_definition(pg_session)
+    trigger = _create_trigger(pg_session, definition_key="pg-test-def")
+    body = {"data": {"name": "Synthetic", "email": "synthetic@example.test", "department": "IT"}}
+    receipt = triggers.record_delivery(pg_session, trigger.key, "stale-owner", body, status="queued")
+    payload = {"delivery_id": receipt.id, "trigger_key": trigger.key, "event_id": receipt.event_id, "event_payload": body}
+    job = jobs.enqueue_job(pg_session, job_type=jobs.JOB_TRIGGER_EXECUTE, payload=payload)
+    pg_session.commit()
+    job_id, receipt_id = job.id, receipt.id
+    pg_session.rollback()
+    with db.SessionLocal() as first, db.SessionLocal() as second:
+        old = jobs.claim_job(first, "old")
+        assert old is not None
+        token = old.lease_owner_token
+        record = second.get(db.WorkflowJobRecord, job_id)
+        record.lease_expires_at = second.execute(select(func.clock_timestamp())).scalar_one() - timedelta(seconds=1)
+        second.commit()
+        new = jobs.claim_job(second, "new")
+        assert new is not None and new.lease_owner_token != token
+        assert worker._execute_job(first, old) == "fenced"
+        assert jobs.fail_job(first, job_id, token, "stale failure", retryable=False) is None
+        first.rollback()
+        assert second.get(db.TriggerDeliveryRecord, receipt_id).status == "queued"
+        assert second.query(db.OnboardingRequestRecord).count() == 0
+        assert worker._execute_job(second, new) == "succeeded"
+        assert second.get(db.TriggerDeliveryRecord, receipt_id).status == "succeeded"
+        assert second.query(db.OnboardingRequestRecord).count() == 1

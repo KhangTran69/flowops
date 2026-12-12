@@ -4570,6 +4570,65 @@
     ]
    }
   },
+  "/connectors/{connector_id}/restart-window": {
+   "post": {
+    "description": "Discard an unusable page token without discarding a completed watermark.",
+    "operationId": "restart_connector_window_connectors__connector_id__restart_window_post",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "connector_id",
+      "required": true,
+      "schema": {
+       "title": "Connector Id",
+       "type": "integer"
+      }
+     },
+     {
+      "in": "header",
+      "name": "authorization",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ConnectorOut"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Restart Connector Window",
+    "tags": [
+     "connectors"
+    ]
+   }
+  },
   "/connectors/{connector_id}/webhook": {
    "post": {
     "description": "Per-connector webhook sink for pushed (webhook-kind) sources.\n\nSlack deliveries are verified against the signing secret when one is\nconfigured; other sinks accept the canonical envelope directly.",
@@ -10142,6 +10201,63 @@
      }
     },
     "summary": "Retry Event",
+    "tags": [
+     "employee onboarding and IT assets"
+    ]
+   }
+  },
+  "/workforce/automation/events/{event_id}/retry-simulated": {
+   "post": {
+    "description": "Expose recovery in the local console without enabling live provider retries.",
+    "operationId": "retry_simulated_event_workforce_automation_events__event_id__retry_simulated_post",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "event_id",
+      "required": true,
+      "schema": {
+       "title": "Event Id",
+       "type": "string"
+      }
+     },
+     {
+      "in": "header",
+      "name": "authorization",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Retry Simulated Event",
     "tags": [
      "employee onboarding and IT assets"
     ]
