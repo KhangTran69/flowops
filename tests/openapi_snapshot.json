@@ -10147,6 +10147,63 @@
     ]
    }
   },
+  "/workforce/automation/events/{event_id}/retry-simulated": {
+   "post": {
+    "description": "Expose recovery in the local console without enabling live provider retries.",
+    "operationId": "retry_simulated_event_workforce_automation_events__event_id__retry_simulated_post",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "event_id",
+      "required": true,
+      "schema": {
+       "title": "Event Id",
+       "type": "string"
+      }
+     },
+     {
+      "in": "header",
+      "name": "authorization",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Retry Simulated Event",
+    "tags": [
+     "employee onboarding and IT assets"
+    ]
+   }
+  },
   "/workforce/automation/events/{event_id}/simulate": {
    "post": {
     "operationId": "simulate_provisioning_workforce_automation_events__event_id__simulate_post",
