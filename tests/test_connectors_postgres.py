@@ -226,3 +226,51 @@ def test_postgres_connector_poll_backoff_uses_database_clock(database, monkeypat
         assert json.loads(record.cursor_json)["failures"] == 1
     assert connectors.poll_all_connectors() == 0
     assert calls == [1]
+
+@pytest.mark.parametrize("provider", ["jira", "servicenow"])
+def test_postgres_incremental_window_survives_concurrent_poll_and_failure(database, monkeypatch, provider):
+    from datetime import datetime, timedelta, timezone
+    from threading import Event
+
+    at = datetime(2026, 12, 12, 12, 8, tzinfo=timezone.utc)
+    with db.SessionLocal() as session:
+        row = db.ConnectorRecord(name="Window", connector_type=provider, kind="polling", enabled=True,
+                                 config_json='{"incremental_polling":true}')
+        session.add(row)
+        session.commit()
+        record_id = row.id
+    entered, release = Event(), Event()
+    seen = []
+
+    class Paged:
+        def fetch_page(self, session, cursor, *, window):
+            seen.append((cursor, window))
+            if len(seen) == 1:
+                entered.set()
+                assert release.wait(timeout=10)
+                return [connectors.NormalizedEvent(provider, "revision", "first", {})], "next"
+            if len(seen) == 2:
+                raise RuntimeError("synthetic provider failure")
+            return [connectors.NormalizedEvent(provider, "revision", "second", {})], None
+
+    monkeypatch.setattr(connectors, "build_connector", lambda *a, **kw: Paged())
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(connectors.poll_all_connectors, at)
+        try:
+            assert entered.wait(timeout=10)
+            assert pool.submit(connectors.poll_all_connectors, at).result(timeout=10) == 0
+        finally:
+            release.set()
+        assert first.result(timeout=10) == 1
+    assert connectors.poll_all_connectors(at + timedelta(minutes=10), only_due=False) == 0
+    with db.SessionLocal() as session:
+        state = connectors._poll_state(session.get(db.ConnectorRecord, record_id))
+        assert state["cursor"] == "next" and "watermark" not in state
+        assert state["window_end"] == "2026-12-12T12:06:00+00:00"
+    assert connectors.poll_all_connectors(at + timedelta(minutes=20), only_due=False) == 1
+    assert seen[0][1] == seen[1][1] == seen[2][1]
+    with db.SessionLocal() as session:
+        state = connectors._poll_state(session.get(db.ConnectorRecord, record_id))
+        assert state["watermark"] == "2026-12-12T12:06:00+00:00"
+        assert state["cursor"] is None and "window_end" not in state
+        assert session.query(db.EventRecord).count() == 2

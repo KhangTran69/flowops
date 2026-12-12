@@ -17,7 +17,7 @@ uses a 15-second request timeout and rejects redirects. Jira Cloud uses enhanced
 validated sys_id keyset scan. One page is processed per poll. The checkpoint
 commits with successful ingestion; partial failures replay that page, with
 stable fingerprints suppressing duplicates. Configuration changes reset the
-scan. A completed scan starts over on the next poll. This preserves existing
+scan. By default a completed scan starts over on the next poll; the opt-in incremental mode below restricts later scans. This preserves existing
 first-seen object identity; it is not a change-data capture watermark and does
 not guarantee every intermediate provider update. Before enabling real sources,
 validate token expiration, JQL scope, ACL-limited pages and pagination in a
@@ -45,7 +45,7 @@ and do not reuse IDs for unrelated deliveries.
    then compare provider event IDs to persisted fingerprints. Reconcile
    uncertain external effects before any manual retry.
 5. Escalate persistent backlog or lost provider events; current polling is
-   bounded and has resumable scan checkpoints, not a change-data watermark. Database deduplication
+   bounded and supports resumable scans and opt-in timestamp watermarks. Database deduplication
    does not establish exactly-once external delivery.
 
 PostgreSQL coordinates competing pollers with row locks; SQLite remains
@@ -102,3 +102,32 @@ The next poll starts at the first page. Replayed historical identities are
 deduplicated; previously unseen revisions may still trigger new actions.
 Do not assume a restarted scan recovers deleted or overwritten revisions.
 The audit records the administrator and connector ID, not the opaque token.
+
+## Opt-in incremental polling
+
+After reviewing existing trigger rules, set `track_updates: true`,
+`incremental_polling: true` and `provider_timezone: "UTC"` on a disabled Jira
+or ServiceNow connector. Configure the provider integration account's actual
+timezone to UTC and verify that in the provider sandbox before enabling it.
+The field is an operator declaration, not independent proof of provider setup.
+Jira JQL must be a filter without ORDER BY; FlowOps supplies its own ordering.
+
+The first scan covers matching records older than a database-clock cutoff
+(two-minute lag, rounded down to the minute). The scan keeps that cutoff
+until every page has been ingested. The next scan queries only updates in a
+new bounded window starting five minutes before the completed cutoff.
+A provider failure or failed event leaves the previous checkpoint intact;
+the same page and bounds are retried. ServiceNow uses sys_id keyset pages
+inside the timestamp range and confirms exhaustion with an empty page.
+A response with an out-of-range revision fails closed. Clock regression
+does not move a completed watermark backwards. Disabling/re-enabling an
+unchanged connector retains progress; configuration changes or an explicitly
+authorized restart clear it and can cause a historical scan.
+
+The fixed overlap accommodates limited index delay and timestamp ties, but
+does not guarantee recovery of arbitrary late visibility, ACL omissions,
+deleted objects or intermediate overwritten revisions. Compare sandbox
+provider records and stored revision fingerprints before real operation.
+Slack, Teams and generic connectors are inbound webhooks; their established
+stable delivery identities are retained, and no polling cursor is applicable.
+No provider credentials or live endpoint are used in CI.
