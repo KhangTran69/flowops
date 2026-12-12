@@ -102,3 +102,24 @@ The next poll starts at the first page. Replayed historical identities are
 deduplicated; previously unseen revisions may still trigger new actions.
 Do not assume a restarted scan recovers deleted or overwritten revisions.
 The audit records the administrator and connector ID, not the opaque token.
+
+## Signed workflow trigger receipt
+
+For `/webhooks/triggers/{trigger_key}`, the signed event ID uniquely reserves
+a delivery. Only the transaction inserting that delivery enqueues its job
+and writes the receipt audit; a concurrent replay returns the original
+delivery ID and status. If enqueue or audit fails, the transaction rolls
+back and the same signed event can be retried. Scheduled delivery uses the
+same reservation. This protects the intake transaction, not downstream
+external exactly-once effects. Reconcile the delivery and its job before
+retrying an uncertain provider action. Re-sign delayed retries with a current
+timestamp and the same event ID; never generate a new ID just to retry.
+
+Job failure, retry, cancellation and exhausted-lease recovery now update the
+matching receipt in the same transaction, after fencing the job. A committed
+successful receipt is never downgraded by a duplicate job. Cancelling a queued
+job marks its logical receipt skipped; historical duplicate jobs for that
+receipt cannot reopen it. A failed receipt can be retried using the existing
+authorized job retry; a skipped receipt cannot. Reconcile the original HR
+submission before creating any genuinely new event. Legacy mismatched job
+identities do not mutate another receipt.
