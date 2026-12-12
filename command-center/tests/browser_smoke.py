@@ -62,6 +62,23 @@ def _seed_workforce_failed_delivery(request_id):
         assert result.rowcount == 1
 
 
+def _seed_connector_checkpoint():
+    import hashlib
+    import sqlite3
+    from datetime import datetime, timezone
+
+    url = os.environ["FLOWOPS_DATABASE_URL"]
+    assert url.startswith("sqlite:///")
+    config = '{"incremental_polling":true}'
+    state = json.dumps({"watermark": "2026-12-12T12:00:00+00:00", "window_end": "2026-12-12T12:10:00+00:00",
+                        "cursor": "opaque-synthetic-token", "failures": 2,
+                        "config_digest": hashlib.sha256(config.encode()).hexdigest()})
+    with sqlite3.connect(url.removeprefix("sqlite:///"), timeout=10) as connection:
+        connection.execute("INSERT INTO connectors (name, connector_type, kind, config_json, enabled, cursor_json, created_at) "
+                           "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                           ("Synthetic polling source", "jira", "polling", config, False, state, datetime.now(timezone.utc).isoformat()))
+
+
 def wait_ready(url):
     for _ in range(60):
         try:
@@ -78,6 +95,7 @@ def main():
     base = os.environ.get("FLOWOPS_BROWSER_URL", "http://127.0.0.1:8787")
     wait_ready(base + "/api/session")
     _seed_notification_rows()
+    _seed_connector_checkpoint()
     # Only the isolated synthetic browser backend is used. The source secret
     # is never displayed or printed and no webhook is fired.
     source = Request(
@@ -258,6 +276,15 @@ def main():
         page.goto(base + '/triggers')
         expect(page.get_by_role('heading', name='Event triggers')).to_be_visible()
         expect(page.get_by_role('heading', name='Event sources')).to_be_visible()
+        expect(page.get_by_role('heading', name='Connector checkpoints')).to_be_visible()
+        recovery = page.get_by_role('button', name='Restart incomplete window for Synthetic polling source')
+        expect(recovery).to_be_enabled(timeout=15000)
+        recovery.focus()
+        page.once('dialog', lambda dialog: dialog.accept())
+        page.keyboard.press('Enter')
+        expect(recovery).to_be_disabled(timeout=15000)
+        expect(page.get_by_text('No continuation', exact=True)).to_be_visible()
+        assert 'opaque-synthetic-token' not in page.locator('body').inner_text()
         page.get_by_role('button', name='New trigger').click()
         expect(page.get_by_role('heading', name='Create trigger')).to_be_visible()
         page.get_by_label('Key', exact=True).fill('browser-smoke-trigger')

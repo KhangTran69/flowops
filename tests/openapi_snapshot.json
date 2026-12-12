@@ -420,7 +420,7 @@
    "AssignIn": {
     "properties": {
      "employee_id": {
-      "exclusiveMinimum": 0.0,
+      "exclusiveMinimum": 0,
       "title": "Employee Id",
       "type": "integer"
      }
@@ -781,6 +781,112 @@
     "title": "ConnectorOut",
     "type": "object"
    },
+   "ConnectorStatusOut": {
+    "properties": {
+     "checkpoint_valid": {
+      "title": "Checkpoint Valid",
+      "type": "boolean"
+     },
+     "connector_type": {
+      "title": "Connector Type",
+      "type": "string"
+     },
+     "continuation_pending": {
+      "title": "Continuation Pending",
+      "type": "boolean"
+     },
+     "enabled": {
+      "title": "Enabled",
+      "type": "boolean"
+     },
+     "failures": {
+      "title": "Failures",
+      "type": "integer"
+     },
+     "id": {
+      "title": "Id",
+      "type": "integer"
+     },
+     "incremental": {
+      "title": "Incremental",
+      "type": "boolean"
+     },
+     "kind": {
+      "title": "Kind",
+      "type": "string"
+     },
+     "last_batch": {
+      "title": "Last Batch",
+      "type": "integer"
+     },
+     "last_polled_at": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Last Polled At"
+     },
+     "name": {
+      "title": "Name",
+      "type": "string"
+     },
+     "tenant_key": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Tenant Key"
+     },
+     "watermark": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Watermark"
+     },
+     "window_end": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Window End"
+     }
+    },
+    "required": [
+     "id",
+     "name",
+     "connector_type",
+     "kind",
+     "tenant_key",
+     "enabled",
+     "incremental",
+     "failures",
+     "last_batch",
+     "last_polled_at",
+     "watermark",
+     "window_end",
+     "continuation_pending",
+     "checkpoint_valid"
+    ],
+    "title": "ConnectorStatusOut",
+    "type": "object"
+   },
    "ConsoleDeliveryOut": {
     "properties": {
      "attempts": {
@@ -921,7 +1027,7 @@
       "type": "boolean"
      },
      "version": {
-      "minimum": 1.0,
+      "minimum": 1,
       "title": "Version",
       "type": "integer"
      }
@@ -935,7 +1041,7 @@
    "DefinitionPublishIn": {
     "properties": {
      "version": {
-      "minimum": 1.0,
+      "minimum": 1,
       "title": "Version",
       "type": "integer"
      }
@@ -1072,7 +1178,7 @@
    "DraftUpdateIn": {
     "properties": {
      "employee_id": {
-      "exclusiveMinimum": 0.0,
+      "exclusiveMinimum": 0,
       "title": "Employee Id",
       "type": "integer"
      }
@@ -1539,8 +1645,8 @@
       "title": "Requester Email"
      },
      "requester_id": {
-      "maximum": 2147483647.0,
-      "minimum": 1.0,
+      "maximum": 2147483647,
+      "minimum": 1,
       "title": "Requester Id",
       "type": "integer"
      },
@@ -1687,7 +1793,7 @@
      "definition_version": {
       "anyOf": [
        {
-        "minimum": 1.0,
+        "minimum": 1,
         "type": "integer"
        },
        {
@@ -1718,7 +1824,7 @@
       "type": "string"
      },
      "requester_id": {
-      "minimum": 1.0,
+      "minimum": 1,
       "title": "Requester Id",
       "type": "integer"
      },
@@ -1967,7 +2073,7 @@
       "type": "string"
      },
      "taskId": {
-      "exclusiveMinimum": 0.0,
+      "exclusiveMinimum": 0,
       "title": "Taskid",
       "type": "integer"
      },
@@ -1990,7 +2096,7 @@
    "RequestIn": {
     "properties": {
      "employee_id": {
-      "exclusiveMinimum": 0.0,
+      "exclusiveMinimum": 0,
       "title": "Employee Id",
       "type": "integer"
      }
@@ -2525,7 +2631,7 @@
      },
      "id": {
       "description": "Upstream ticket ID.",
-      "minimum": 1.0,
+      "minimum": 1,
       "title": "Id",
       "type": "integer"
      },
@@ -2549,7 +2655,7 @@
      },
      "userId": {
       "description": "ID of the requester.",
-      "minimum": 1.0,
+      "minimum": 1,
       "title": "Userid",
       "type": "integer"
      }
@@ -3564,7 +3670,7 @@
   }
  },
  "info": {
-  "description": "IT workflow automation platform \u2014 ticket intake, routing, onboarding workflows, and monitoring. Learning prototype; ticket data is simulated, not real support tickets.",
+  "description": "IT workflow automation platform — ticket intake, routing, onboarding workflows, and monitoring. Learning prototype; ticket data is simulated, not real support tickets.",
   "title": "FlowOps",
   "version": "1.0.0-preview"
  },
@@ -4383,6 +4489,83 @@
     ]
    }
   },
+  "/connectors/status": {
+   "get": {
+    "description": "Global administrator checkpoint status without provider configuration.",
+    "operationId": "list_connector_status_connectors_status_get",
+    "parameters": [
+     {
+      "in": "query",
+      "name": "offset",
+      "required": false,
+      "schema": {
+       "default": 0,
+       "minimum": 0,
+       "title": "Offset",
+       "type": "integer"
+      }
+     },
+     {
+      "in": "query",
+      "name": "limit",
+      "required": false,
+      "schema": {
+       "default": 50,
+       "maximum": 100,
+       "minimum": 1,
+       "title": "Limit",
+       "type": "integer"
+      }
+     },
+     {
+      "in": "header",
+      "name": "authorization",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "items": {
+          "$ref": "#/components/schemas/ConnectorStatusOut"
+         },
+         "title": "Response List Connector Status Connectors Status Get",
+         "type": "array"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "List Connector Status",
+    "tags": [
+     "connectors"
+    ]
+   }
+  },
   "/connectors/{connector_id}": {
    "delete": {
     "operationId": "delete_connector_connectors__connector_id__delete",
@@ -4506,6 +4689,65 @@
      }
     },
     "summary": "Update Connector",
+    "tags": [
+     "connectors"
+    ]
+   }
+  },
+  "/connectors/{connector_id}/recover-window": {
+   "post": {
+    "description": "Recover a disabled incremental connector without exposing its configuration.",
+    "operationId": "recover_connector_window_connectors__connector_id__recover_window_post",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "connector_id",
+      "required": true,
+      "schema": {
+       "title": "Connector Id",
+       "type": "integer"
+      }
+     },
+     {
+      "in": "header",
+      "name": "authorization",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ConnectorStatusOut"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Recover Connector Window",
     "tags": [
      "connectors"
     ]
@@ -4944,7 +5186,7 @@
   },
   "/events": {
    "post": {
-    "description": "Ingest one canonical event, a list of them, or an envelope batch.\n\nTrigger rules fire synchronously; ticket intake is NOT implied here \u2014\nuse /webhooks/intake for tickets, /events for signal-driven automation.\nReads the raw body so both JSON objects and lists are accepted.",
+    "description": "Ingest one canonical event, a list of them, or an envelope batch.\n\nTrigger rules fire synchronously; ticket intake is NOT implied here —\nuse /webhooks/intake for tickets, /events for signal-driven automation.\nReads the raw body so both JSON objects and lists are accepted.",
     "operationId": "ingest_events_api_events_post",
     "parameters": [
      {
@@ -5976,7 +6218,7 @@
   },
   "/onboarding-requests/{request_id}/items/{item_id}/complete": {
    "post": {
-    "description": "Mark a checklist step completed (after approval if required).\n\nv0.6 placeholder: steps with an attached automation run it now \u2014 e.g.\n``m365_provision`` calls the simulated Microsoft 365 backend and stores\nthe returned (simulated) user id in the step's result.\n\nOffboarding requests are rejected here with 409: they use the dedicated\nledger-backed endpoint below instead (see its docstring for why the two\nflows are not unified yet).",
+    "description": "Mark a checklist step completed (after approval if required).\n\nv0.6 placeholder: steps with an attached automation run it now — e.g.\n``m365_provision`` calls the simulated Microsoft 365 backend and stores\nthe returned (simulated) user id in the step's result.\n\nOffboarding requests are rejected here with 409: they use the dedicated\nledger-backed endpoint below instead (see its docstring for why the two\nflows are not unified yet).",
     "operationId": "complete_item_onboarding_requests__request_id__items__item_id__complete_post",
     "parameters": [
      {

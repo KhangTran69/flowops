@@ -7,7 +7,7 @@ import { StatusBadge } from '../components/StatusBadge'
 import { usePoll } from '../hooks/usePoll'
 import { useSession } from '../lib/session'
 import { fmtDate, mutate } from '../lib/api'
-import type { EventSource, Trigger } from '../lib/contracts'
+import type { ConnectorStatus, EventSource, Trigger } from '../lib/contracts'
 
 export function scheduleLabel(t: Trigger) {
   return t.schedule_kind === 'interval' ? `Every ${t.interval_seconds}s` : t.schedule_kind === 'daily' ? `Daily at ${t.daily_at_utc} UTC` : 'Webhook'
@@ -16,6 +16,49 @@ export function jsonObject(raw: string): Record<string, unknown> {
   const data: unknown = JSON.parse(raw)
   if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('Enter a JSON object.')
   return data as Record<string, unknown>
+}
+function RecoverWindow({ row, reload }: { row: ConnectorStatus; reload: () => void }) {
+  const [busy, setBusy] = useState(false)
+  const [message, setMessage] = useState('')
+  async function recover() {
+    if (busy || !window.confirm('Restart this incomplete scan window? The connector stays disabled. Existing events remain deduplicated.')) return
+    setBusy(true); setMessage('')
+    try {
+      const result = await mutate('POST', `/connectors/${row.id}/recover-window`, {}, 'Incomplete window restarted.')
+      setMessage(result.ok ? 'Window restarted; connector remains disabled.' : result.error || 'Recovery failed.')
+      if (result.ok) reload()
+    } finally { setBusy(false) }
+  }
+  return <div className="space-y-1">
+    <button className="btn" disabled={busy || row.enabled || !row.incremental || !row.checkpoint_valid || !row.window_end || !row.continuation_pending}
+      onClick={recover} aria-label={`Restart incomplete window for ${row.name}`}>Restart incomplete window</button>
+    {message && <p role="status" className="text-sm">{message}</p>}
+  </div>
+}
+function ConnectorStatusPanel() {
+  const [page, setPage] = useState(0)
+  const records = usePoll<ConnectorStatus[]>('/connectors/status', {offset:page*49, limit:50})
+  return <section aria-label="Connector recovery" className="mt-6">
+    <h2 className="mb-3 text-lg font-semibold">Connector checkpoints</h2>
+    <p className="muted mb-3 text-sm">Review provider polling progress and recover a disabled incomplete window. Credential configuration, enabling and live polling remain in backend administration.</p>
+    <DataState loading={records.loading} error={records.error} status={records.status} onRetry={records.reload}>
+      <RecordTable rows={(records.data ?? []).slice(0,49)} rowKey={r=>r.id} columns={[
+        {key:'name',header:'Connector'}, {key:'connector_type',header:'Provider'},
+        {key:'tenant_key',header:'Tenant'}, {key:'enabled',header:'Status',render:r=>r.enabled?'Enabled':'Disabled'},
+        {key:'failures',header:'Failures'}, {key:'last_batch',header:'Last batch'},
+        {key:'last_polled_at',header:'Last polled',render:r=>fmtDate(r.last_polled_at)},
+        {key:'watermark',header:'Completed watermark',render:r=>fmtDate(r.watermark)},
+        {key:'window_end',header:'Window end',render:r=>fmtDate(r.window_end)},
+        {key:'checkpoint_valid',header:'Checkpoint',render:r=>!r.checkpoint_valid?'Review required':r.continuation_pending?'Continuation saved':'No continuation'},
+        {key:'actions',header:'Recovery',mobileStack:true,render:r=><RecoverWindow row={r} reload={()=>{void records.reload()}}/>},
+      ]}/>
+    </DataState>
+    <nav className="mt-3 flex items-center justify-between" aria-label="Connector pages">
+      <button className="btn" disabled={records.loading || page===0} onClick={()=>setPage(p=>p-1)}>Previous</button>
+      <span role="status">Page {page+1}</span>
+      <button className="btn" disabled={records.loading || (records.data?.length??0)<50} onClick={()=>setPage(p=>p+1)}>Next</button>
+    </nav>
+  </section>
 }
 function TriggerList() {
   const triggers = usePoll<Trigger[]>('/triggers')
@@ -86,6 +129,7 @@ function TriggerList() {
       ]} />
     </DataState>
     <p className="muted mt-3 text-sm">Source credential creation and rotation stay in the protected backend administration workflow.</p>
+    <ConnectorStatusPanel />
   </>
 }
 export default function Triggers() {
