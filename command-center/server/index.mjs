@@ -58,7 +58,7 @@ const WORKFORCE_POST = [
   rr('/workforce/employees'), rr('/workforce/onboarding-requests'),
   rr('/workforce/onboarding-requests/[0-9]+/(submit|approve|reject|cancel|copy-rejected)'),
   rr('/workforce/assets'), rr('/workforce/assets/[0-9]+/(assign|return)'),
-  rr('/workforce/automation/events/[A-Za-z0-9_-]+/simulate'),
+  rr('/workforce/automation/events/[A-Za-z0-9_-]+/(simulate|retry-simulated)'),
 ]
 const WORKFORCE_PATCH = [
   rr('/workforce/employees/[0-9]+'), rr('/workforce/employees/[0-9]+/status'),
