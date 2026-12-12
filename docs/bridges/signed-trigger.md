@@ -51,3 +51,18 @@ the resulting request is scoped to the source tenant and retains its
 published definition and approval gates. Capture sanitized IDs, status,
 platform/version and date; independently test each actual imported flow.
 Offline tests validate the HTTP and flow logic, not native platform execution.
+
+Run the complete offline bridge acceptance journey with
+`pytest -q tests/test_triggers.py -k signed_bridge_journey`. It uses the same
+runner signing/receipt code as the platform reference, the real FastAPI
+webhook handler, committed database receipt, durable worker, tenant-scoped
+operator start, and explicit human approval before the simulated action.
+The test also rejects a bad signing credential, checks replay before and
+after execution, and denies a cross-tenant workflow start. It does not run
+an imported cloud-platform workflow or a real identity provider.
+
+For ticket targets, new request identifiers derive from the complete
+trigger/event identity and fit the existing 64-character ticket key.
+Receipts already committed with historical ticket identifiers continue
+returning those stored identifiers. Do not infer an external submission ID
+from the ticket ID; use the original signed receipt to reconcile delivery.

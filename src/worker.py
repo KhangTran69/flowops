@@ -355,7 +355,11 @@ def _complete_trigger_job(
         from src.routing import route_ticket
         from src.ticket_processor import normalize_ticket
 
-        ticket_id = f"trig-{trigger.key}-{delivery.event_id[:8]}"
+        # Ticket IDs must fit the existing 64-character database key and
+        # distinguish complete signed event identities, not their first bytes.
+        # Already-succeeded legacy receipts return their stored request ID above.
+        identity = json.dumps([trigger.key, delivery.event_id], separators=(",", ":"))
+        ticket_id = "trig-" + hashlib.sha256(identity.encode()).hexdigest()[:59]
         normalized = normalize_ticket(
             {
                 "userId": mapped.get("requester_id", 1),
