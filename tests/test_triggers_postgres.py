@@ -27,6 +27,10 @@ def pg_session():
         session.rollback()
     finally:
         session.close()
+        # CI runs queue benchmarks against this disposable database after
+        # the last trigger test. Reset committed fixtures, retaining schema.
+        db.Base.metadata.drop_all(bind=db.engine)
+        db.Base.metadata.create_all(bind=db.engine)
 
 
 def _create_event_source(session, key="pg-test-source"):
