@@ -623,10 +623,14 @@ def test_console_connector_checkpoint_is_redacted_and_global_admin_only(client):
         cid = row.id
     path = f"/connectors/{cid}/recover-window"
     original = api.app.dependency_overrides.get(_actor_from_header)
+
+    def override(value):
+        return lambda: value
+
     try:
         for actor in (Actor("operator", ("automation.operator",), source="bearer", tenant_key="a"),
                       Actor("tenant-admin", ("automation.admin",), source="bearer", tenant_key="a")):
-            api.app.dependency_overrides[_actor_from_header] = lambda: actor
+            api.app.dependency_overrides[_actor_from_header] = override(actor)
             assert client.get("/connectors/status").status_code == 403
             assert client.post(path).status_code == 403
         api.app.dependency_overrides[_actor_from_header] = lambda: Actor("global-admin", ("automation.admin",), source="bearer")
