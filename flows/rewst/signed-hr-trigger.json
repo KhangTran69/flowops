@@ -1,0 +1,30 @@
+{
+  "name": "Signed HR trigger to FlowOps",
+  "artifactType": "bridge-runner-reference",
+  "portable": false,
+  "nativeExportRequired": true,
+  "trigger": {
+    "method": "POST",
+    "schemaRef": "../signed-hr-event.schema.json",
+    "authentication": "approved authenticated HR producer"
+  },
+  "execution": {
+    "command": "python -m scripts.bridge_trigger",
+    "input": "send JSON event on standard input; never interpolate fields into shell commands",
+    "credentials": [
+      "FLOWOPS_BRIDGE_TRIGGER_URL",
+      "FLOWOPS_BRIDGE_TRIGGER_SECRET"
+    ],
+    "exitCodes": {
+      "0": "Receipt accepted; inspect delivery, not proof of completion",
+      "2": "Rejected or requires operator reconciliation; stop",
+      "75": "Transient or uncertain transport; reconcile and retry same event ID after backoff"
+    }
+  },
+  "output": {
+    "status": "queued or replayed",
+    "delivery_id": "positive integer"
+  },
+  "nativeExport": "Build and bind a trusted runner in the platform sandbox; export from that workspace only after validation.",
+  "platform": "Rewst"
+}
