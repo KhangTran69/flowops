@@ -360,3 +360,19 @@ def test_pg_trigger_ticket_id_fits_column_and_uses_full_event_identity(pg_sessio
         ids = {r.request_id for r in receipts}
         assert len(ids) == 2 and all(len(ticket_id) == 64 for ticket_id in ids)
         assert {r.ticket_id for r in session.query(db.TicketRecord).all()} == ids
+        for ticket_id in ("10", "2", "0002", "9" * 64, "DEMO-1"):
+            session.add(db.TicketRecord(ticket_id=ticket_id, requester_id=1, title="Synthetic ticket",
+                                        status="open", priority="normal"))
+        session.commit()
+
+    from fastapi.testclient import TestClient
+
+    from src import api
+
+    with TestClient(api.app) as client:
+        response = client.get("/tickets", params={"limit": 3})
+        assert response.status_code == 200, response.text
+        assert [row["ticket_id"] for row in response.json()] == ["0002", "2", "10"]
+        remainder = client.get("/tickets", params={"limit": 10, "offset": 3})
+        assert remainder.status_code == 200, remainder.text
+        assert [row["ticket_id"] for row in remainder.json()] == ["9" * 64, "DEMO-1", *sorted(ids)]

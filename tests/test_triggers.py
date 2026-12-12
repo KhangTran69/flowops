@@ -937,6 +937,8 @@ def test_distinct_signed_ticket_events_do_not_collide(client, session):
     tickets = session.query(db.TicketRecord).all()
     assert {row.ticket_id for row in tickets} == ids
     assert all(row.category == "network" and row.priority == "urgent" and row.queue == "it-network" for row in tickets)
+    listed = client.get("/tickets")
+    assert listed.status_code == 200 and {row["ticket_id"] for row in listed.json()} == ids
 
 @pytest.mark.parametrize("requester,title", [(True, "Valid title"), (0, "Valid title"), (2147483648, "Valid title"),
                                               (1, " "), (1, "a" * 501), (1, None)])

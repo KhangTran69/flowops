@@ -66,3 +66,8 @@ trigger/event identity and fit the existing 64-character ticket key.
 Receipts already committed with historical ticket identifiers continue
 returning those stored identifiers. Do not infer an external submission ID
 from the ticket ID; use the original signed receipt to reconcile delivery.
+
+Ticket listing now preserves numeric upstream order and then sorts opaque IDs
+lexically, with deterministic pagination across SQLite and PostgreSQL and no
+integer cast or overflow for 64-digit IDs. The concurrent ticket-target test
+also exercises this operator read path.
