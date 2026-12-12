@@ -191,3 +191,11 @@ This validates the actual migration chain and representative synthetic
 records, not reconstruction of every historical schema, production data
 volume or a protected staging migration. Existing manual-ticket rollback
 and backup/restore evidence remain required and unchanged.
+
+The protected synthetic screenshot procedure in [portfolio-demo.md](portfolio-demo.md)
+provides a repeatable browser identity/tenant check, forged-admin denial,
+workforce-gate denial and complete page capture. Execute it only against an
+explicitly authorized synthetic deployment with the real gateway configured.
+An operator-supplied revision and successful page capture do not prove
+Entra configuration, identity-provider logout or manual accessibility
+acceptance; attach those separately before lifting any release gate.

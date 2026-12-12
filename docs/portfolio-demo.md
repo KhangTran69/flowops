@@ -59,7 +59,7 @@ Point the journey at a deployed stack with
 --journey`. The screenshots in `docs/assets/` are captured from a seeded
 stack with `python scripts/capture_demo_screenshots.py` (set
 `FLOWOPS_CONSOLE_URL` to a running command-center server to include the
-React console pages).
+complete React screenshot pack).
 
 ## Seeding the demo dataset
 
@@ -323,3 +323,39 @@ run the demo.
   shows the same summary and KB matches an operator would review.
 - `python scripts/ai_smoke.py` optionally exercises a configured live
   Gemini/Groq/Ollama provider; it is not part of CI.
+
+
+### Protected synthetic deployed screenshot acceptance
+
+Only after the maintainer approves a dedicated synthetic demo and its real
+Entra/gateway configuration, use an ephemeral browser to sign in as the
+approved tenant-scoped operator. Do not use real customer data, global-admin
+credentials, a shared bearer token, or an exported browser session. Install
+Playwright and Chromium in the local reviewer environment.
+
+```bash
+FLOWOPS_DEMO_URL=https://approved-demo.example.invalid \
+FLOWOPS_CONSOLE_URL=https://approved-console.example.invalid \
+FLOWOPS_SCREENSHOT_AUTHORIZED_DEMO=1 \
+FLOWOPS_SCREENSHOT_EXPECTED_TENANT=demo \
+FLOWOPS_SCREENSHOT_REVISION=REPLACE_WITH_FULL_DEPLOYED_COMMIT_SHA \
+FLOWOPS_SCREENSHOT_DIR=./evidence/deployed-demo \
+FLOWOPS_SCREENSHOT_INTERACTIVE=1 \
+python scripts/capture_demo_screenshots.py
+```
+
+Replace the placeholders with the separately authorized demo endpoints and
+revision. The directory must be new/empty; the operator completes interactive
+sign-in, never enters credentials into the script. The tool verifies the
+gateway/API identity and tenant agree, denies a forged admin read and the
+unreleased workforce browser route, and reads the unique seeded paused
+approval fixture. It captures landing, dashboard, tickets, React runs,
+definitions, approval journey and analytics only after checking the route
+and expected visible content. It does not start workflows or make changes.
+A failed check produces no new accepted manifest; no page content, identity
+subject or credential is logged. The manifest records hashes and the
+operator-supplied revision, not independent deployment attestation. Verify
+the real deployed revision separately and review each screenshot for synthetic
+data before publishing. Local previews are not deployed evidence.
+
+CI additionally exercises the complete React screenshot pack against a fresh loopback-only simulated database. That local artifact check is not deployed evidence.
