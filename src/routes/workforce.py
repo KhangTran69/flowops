@@ -15,7 +15,7 @@ from sqlalchemy import String, cast, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from src import db, ui_session, web
+from src import db, lease_clock, ui_session, web
 from src.auth import Actor
 from src.deps import _actor_from_header, _enforce_actor_rate_limit, _enforce_csrf, _enforce_rate_limit
 
@@ -506,14 +506,16 @@ def _decide(request_id: int, actor: Actor, session: Session, decision: str, comm
                                         task_key=key, title=title, description=description,
                                         due_at=due, status="TODO", required=True))
         event_id = uuid.uuid4().hex
+        event_at = lease_clock.sample(session)
         payload = {"eventId": event_id, "eventType": "workforce.onboarding.approved", "schemaVersion": "1.0",
                    "tenantKey": row.tenant_key,
-                   "occurredAt": db.utcnow().isoformat(), "correlationId": uuid.uuid4().hex,
+                   "occurredAt": event_at.isoformat(), "correlationId": uuid.uuid4().hex,
                    "data": {"requestId": row.id, "employeeId": employee.id, "employeeNumber": employee.employee_number,
                             "workEmail": employee.work_email, "fullName": employee.full_name, "startDate": employee.start_date}}
         session.add(db.WorkforceAutomationEventRecord(event_id=event_id, event_type=payload["eventType"],
                    request_id=row.id, tenant_key=row.tenant_key,
-                   payload_json=json.dumps(payload), delivery_status="PENDING"))
+                   payload_json=json.dumps(payload), delivery_status="PENDING",
+                   next_attempt_at=event_at, created_at=event_at))
     try:
         session.flush()
     except IntegrityError as exc:
@@ -855,7 +857,7 @@ def provisioning_callback(payload: CallbackIn,
     # event, even when the sending worker lost its HTTP response or DB commit.
     # Do not allow a timed-out owner to schedule another automatic delivery.
     event.delivery_status = "DELIVERED"
-    event.delivered_at = event.delivered_at or db.utcnow()
+    event.delivered_at = event.delivered_at or lease_clock.sample(session)
     event.lease_token = None
     event.lease_until = None
     if payload.outcome == "success":
@@ -873,11 +875,12 @@ def simulate_provisioning(event_id: str, actor: Actor = Depends(role_actor("IT_A
         raise HTTPException(404, "Automation event not found.")
     if event.workflow_status in {"SUCCEEDED", "FAILED"}:
         return {"eventId": event.event_id, "workflowStatus": event.workflow_status, "duplicate": True}
-    if event.lease_token and event.lease_until and not _is_before(event.lease_until, db.utcnow()):
+    now = lease_clock.sample(session)
+    if event.lease_token and event.lease_until and not _is_before(event.lease_until, now):
         raise HTTPException(409, "Automation delivery is still owned by a worker.")
     _complete_provisioning(session, event, actor.subject, "success")
     event.delivery_status = "DELIVERED"
-    event.delivered_at = db.utcnow()
+    event.delivered_at = now
     event.lease_token = None
     event.lease_until = None
     event.last_error = None
@@ -890,7 +893,7 @@ def automation_events(offset: int = Query(0, ge=0), limit: int = Query(50, ge=1,
     rows = session.execute(_scope(select(db.WorkforceAutomationEventRecord),
         db.WorkforceAutomationEventRecord, actor).order_by(
         db.WorkforceAutomationEventRecord.created_at.desc()).offset(offset).limit(limit)).scalars()
-    now = db.utcnow()
+    now = lease_clock.sample(session)
     return [{"event_id": x.event_id, "event_type": x.event_type, "request_id": x.request_id,
              "delivery_status": x.delivery_status, "workflow_status": x.workflow_status,
              "attempts": x.attempts, "next_attempt_at": x.next_attempt_at, "last_error": x.last_error,
@@ -921,13 +924,14 @@ def retry_event(event_id: str, actor: Actor = Depends(role_actor("IT_ADMIN")), s
         raise HTTPException(409, "Terminal or missing onboarding automation cannot be retried.")
     if event.tenant_key:
         _tenant_record(session, event.tenant_key)
+    now = lease_clock.sample(session)
     callback_overdue = (event.delivery_status == "DELIVERED" and event.workflow_status == "WAITING"
-                        and _is_before(event.delivered_at, db.utcnow() - CALLBACK_TIMEOUT))
+                        and _is_before(event.delivered_at, now - CALLBACK_TIMEOUT))
     if event.delivery_status != "FAILED" and event.workflow_status != "FAILED" and not callback_overdue:
         raise HTTPException(409, "Retry is available for failed events or callbacks missing for at least 10 minutes.")
-    if event.lease_token and event.lease_until and not _is_before(event.lease_until, db.utcnow()):
+    if event.lease_token and event.lease_until and not _is_before(event.lease_until, now):
         raise HTTPException(409, "Automation delivery is still owned by a worker.")
-    event.delivery_status, event.attempts, event.next_attempt_at = "PENDING", 0, db.utcnow()
+    event.delivery_status, event.attempts, event.next_attempt_at = "PENDING", 0, now
     event.workflow_status = "WAITING"
     event.delivered_at = None
     event.last_error = None
@@ -993,8 +997,9 @@ def workforce_dashboard(actor: Actor = Depends(role_actor("HR", "MANAGER", "IT_A
     error_count_query = _scope(select(db.WorkforceAuditRecord.id).where(
         db.WorkforceAuditRecord.action == "automation.error"), db.WorkforceAuditRecord, actor)
     error_count = 0 if manager_only else len(session.execute(error_count_query).all())
+    now = lease_clock.sample(session)
     stale_callbacks = sum(e.delivery_status == "DELIVERED" and e.workflow_status == "WAITING"
-                          and _is_before(e.delivered_at, db.utcnow() - CALLBACK_TIMEOUT) for e in events)
+                          and _is_before(e.delivered_at, now - CALLBACK_TIMEOUT) for e in events)
     return {"pending_approvals": sum(r.status == "PENDING_APPROVAL" for r in rows),
             "in_progress": sum(r.status == "IN_PROGRESS" for r in rows),
             "completed": sum(r.status == "COMPLETED" for r in rows),
