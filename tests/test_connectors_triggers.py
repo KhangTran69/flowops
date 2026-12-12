@@ -644,3 +644,23 @@ def test_console_connector_checkpoint_is_redacted_and_global_admin_only(client):
             api.app.dependency_overrides.pop(_actor_from_header, None)
         else:
             api.app.dependency_overrides[_actor_from_header] = original
+
+@pytest.mark.parametrize("config,cursor", [
+    ("{broken", "{}"),
+    ("[]", "{}"),
+    ('{"incremental_polling":true}', "{broken"),
+    ('{"incremental_polling":true}', '{"cursor":123}'),
+])
+def test_console_checkpoint_corrupt_metadata_is_isolated(client, config, cursor):
+    with db.SessionLocal() as session:
+        row = db.ConnectorRecord(name="Damaged metadata", connector_type="jira", kind="polling",
+                                 enabled=False, config_json=config, cursor_json=cursor)
+        session.add(row)
+        session.commit()
+        cid = row.id
+    response = client.get("/connectors/status", headers=ADMIN)
+    assert response.status_code == 200, response.text
+    assert response.json()[0]["checkpoint_valid"] is False
+    assert response.json()[0]["watermark"] is None
+    assert response.json()[0]["window_end"] is None
+    assert client.post(f"/connectors/{cid}/recover-window", headers=ADMIN).status_code == 409

@@ -89,10 +89,19 @@ def _connector_status(record: db.ConnectorRecord) -> ConnectorStatusOut:
     # Never serialize config, provider tokens, digests or raw error payloads.
     import hashlib
 
-    config = json.loads(record.config_json or "{}")
+    valid = True
+    try:
+        config = json.loads(record.config_json or "{}")
+        raw_state = json.loads(record.cursor_json or "{}")
+        if not isinstance(config, dict) or not isinstance(raw_state, dict):
+            raise ValueError("Invalid connector metadata.")
+        if raw_state.get("cursor") is not None and not isinstance(raw_state["cursor"], str):
+            raise ValueError("Invalid continuation.")
+    except (TypeError, ValueError, RecursionError):
+        config = {}
+        valid = False
     state = connector_lib._poll_state(record)
     incremental = config.get("incremental_polling") is True
-    valid = True
     watermark = end = None
     try:
         watermark = connector_lib._watermark_time(state.get("watermark"))
