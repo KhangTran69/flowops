@@ -62,3 +62,11 @@ The `signed-hr-trigger.json` reference invokes the included executable signing
 runner from a trusted Rewst integration environment. Bind credential objects
 and the approved runner; route its exit status as described. Do not pretend
 this reference manifest is a native Rewst workspace export.
+
+For a managed HTTP action, use the separate private runner adapter described in
+the shared bridge contract. Bind the fixed HTTPS runner URL and distinct ingress
+credential; map the original HR event ID and shared JSON fields without shell
+interpolation. Branch on 200 (validated receipt), 409 (reconcile), 503
+(uncertain), and input/authentication failures. Keep automatic retry disabled
+until a reconciled same-event retry is appropriate. The reference JSON documents
+this mapping; it is not an imported or executed native workflow.

@@ -280,6 +280,7 @@ jobs:
       - name: Exercise isolated browser and backend
         env:
           FLOWOPS_DATABASE_URL: sqlite:///data/console-browser.db
+          FLOWOPS_LEGACY_UI_REHEARSAL: '1'
           FLOWOPS_ENVIRONMENT: development
           FLOWOPS_AUTH_REQUIRED: 'false'
           FLOWOPS_UI_AUTH_REQUIRED: 'false'
@@ -301,6 +302,8 @@ jobs:
           console_pid=$!
           trap 'kill "$api_pid" "$console_pid" 2>/dev/null || true; cat /tmp/flowops-api.log /tmp/flowops-console.log' EXIT
           curl --fail --retry 20 --retry-delay 1 --retry-all-errors http://127.0.0.1:8000/ready
+          test "$(curl --silent --output /dev/null --write-out '%{http_code}' http://127.0.0.1:8000/ui/tickets)" = 404
+          test "$(curl --silent --output /dev/null --write-out '%{http_code}' http://127.0.0.1:8000/ui/analytics)" = 404
           python command-center/tests/browser_smoke.py
 
       - name: Verify complete local synthetic screenshot pack

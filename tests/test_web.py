@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 import pytest
 from fastapi.testclient import TestClient
 
-from src import api, db
+from src import api, db, web
 
 TICKET = {
     "userId": 7,
@@ -230,3 +230,40 @@ def test_dashboard_shows_offboarding_progress(client):
     page = client.get("/dashboard").text
     assert "Offboarding progress" in page
     assert "Leaving Person" in page
+
+
+def test_legacy_ui_retirement_rehearsal(client, monkeypatch):
+    monkeypatch.setenv("FLOWOPS_ENVIRONMENT", "development")
+    for adapter in ("ACTION", "AI", "AUTOMATION"):
+        monkeypatch.setenv(f"FLOWOPS_{adapter}_ADAPTER", "simulated")
+    monkeypatch.setenv("FLOWOPS_LEGACY_UI_REHEARSAL", "1")
+    monkeypatch.setenv("FLOWOPS_LEGACY_UI_CONSOLE_ORIGIN", "http://127.0.0.1:8787")
+    for path in ("/ui", "/ui/tickets", "/ui/analytics", "/ui/onboarding-requests/1"):
+        assert client.get(path).status_code == 404
+    assert client.post("/tickets", json=TICKET).status_code == 201
+    assert client.get("/tickets").status_code == 200
+    for path in ("/", "/dashboard"):
+        page = client.get(path)
+        assert page.status_code == 200
+        assert 'href="/ui/' not in page.text
+        assert 'href="http://127.0.0.1:8787/requests"' in page.text
+    assert client.get("/health").status_code == 200
+    monkeypatch.delenv("FLOWOPS_LEGACY_UI_REHEARSAL")
+    assert client.get("/ui/tickets").status_code == 200
+    assert 'href="/ui/tickets"' in client.get("/").text
+
+
+@pytest.mark.parametrize("origin", ["https://example.com", "http://localhost:8787/path", "http://user@localhost", "http://localhost:0"])
+def test_retirement_rehearsal_rejects_external_or_invalid_origin(monkeypatch, origin):
+    monkeypatch.setenv("FLOWOPS_LEGACY_UI_REHEARSAL", "1")
+    monkeypatch.setenv("FLOWOPS_ENVIRONMENT", "development")
+    monkeypatch.setenv("FLOWOPS_LEGACY_UI_CONSOLE_ORIGIN", origin)
+    with pytest.raises(ValueError, match="loopback"):
+        web.retirement_console_origin()
+
+
+def test_retirement_rehearsal_refuses_production(monkeypatch):
+    monkeypatch.setenv("FLOWOPS_LEGACY_UI_REHEARSAL", "1")
+    monkeypatch.setenv("FLOWOPS_ENVIRONMENT", "production")
+    with pytest.raises(ValueError, match="simulated development"):
+        web.retirement_console_origin()

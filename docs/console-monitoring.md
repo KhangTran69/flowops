@@ -199,3 +199,14 @@ explicitly authorized synthetic deployment with the real gateway configured.
 An operator-supplied revision and successful page capture do not prove
 Entra configuration, identity-provider logout or manual accessibility
 acceptance; attach those separately before lifting any release gate.
+
+
+## Verified integration evidence — 2026-12-13
+
+- Review-only integration PR #144, revision `577ac6fcd0d3f10d2d2a8e13cd223d9498485b9b`: [CI run 49079839236](https://github.com/KhangTran69/flowops/actions/runs/49079839236) passed all 14 jobs. Coverage job: 927 passed, 94 skipped, 88.10% application coverage (87% minimum). PRs #141 and #143 also passed their corrected CI runs.
+- PR #145, revision `60b7604122310273b09eea6039beb4571f6f301c`: [CI run 49080091624](https://github.com/KhangTran69/flowops/actions/runs/49080091624) passed for the private HTTP bridge adapter. Native Power Automate and Rewst workspace execution/export remain unverified.
+- PRs #146 and #147 add protected screenshot role separation, a linked demo journey and provider-specific connector regressions. Do not treat draft implementation as accepted production evidence.
+- The local React retirement rehearsal is opt-in, development-only, and requires simulated adapters. It does not retire workforce legacy routes or authorize production retirement. The current release gates remain in force until the corresponding protected browser, provider, accessibility and staging evidence is collected.
+
+External acceptance requires approved Entra identities and gateway configuration, scoped provider sandboxes, native workflow workspaces, manual keyboard/screen-reader review and representative protected PostgreSQL staging measurements. Hosting, public access and deployment require separate approval. None of the above candidate CI results establish those outcomes.
+
