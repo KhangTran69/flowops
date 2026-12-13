@@ -497,3 +497,67 @@ def test_servicenow_reference_fields_do_not_break_incremental_pages(monkeypatch,
     events, cursor = adapter.fetch_page(None, None, window=window)
     assert cursor == row["sys_id"]
     assert events[0].payload["assigned_to"] == expected
+
+
+def test_servicenow_short_pages_preserve_checkpoint_and_replay_delayed_records(fresh_db, monkeypatch):
+    import json
+
+    at = datetime(2026, 12, 12, 12, 12, tzinfo=timezone.utc)
+    with db.SessionLocal() as session:
+        row = db.ConnectorRecord(
+            name="Short ServiceNow pages", connector_type="servicenow", kind="polling",
+            enabled=True, config_json='{"incremental_polling":true}',
+        )
+        session.add(row)
+        session.commit()
+        cid = row.id
+
+    def incident(key, minute, version=1):
+        return {"sys_id": f"{key:032x}", "number": f"INC{key}",
+                "sys_updated_on": f"2026-12-12 12:{minute:02d}:00", "sys_mod_count": str(version)}
+
+    pages = [
+        [incident(2, 6)],
+        [incident(3, 10)],
+        [incident(3, 7)],
+        [],
+        [incident(1, 5), incident(2, 6), incident(3, 7, 2), incident(4, 10)],
+        [],
+    ]
+    queries = []
+
+    def get(url, **kwargs):
+        assert url.endswith("/api/now/table/incident")
+        queries.append(kwargs["params"]["sysparm_query"])
+        return _PollResponse([json.dumps({"result": pages.pop(0)}).encode()])
+
+    def checkpoint():
+        with db.SessionLocal() as session:
+            return connectors._poll_state(session.get(db.ConnectorRecord, cid))
+
+    adapter = connectors.ServiceNowConnector("https://snow.example", "test", "test", track_updates=True)
+    monkeypatch.setattr(connectors, "build_connector", lambda *a, **kw: adapter)
+    monkeypatch.setattr(connectors.requests, "get", get)
+    assert connectors.poll_all_connectors(at, only_due=False) == 1
+    first = checkpoint()
+    assert first["cursor"] == f"{2:032x}"
+    assert first["window_end"] == "2026-12-12T12:10:00+00:00"
+    assert "watermark" not in first
+    assert connectors.poll_all_connectors(at + timedelta(minutes=1), only_due=False) == 0
+    failed = checkpoint()
+    assert failed["cursor"] == first["cursor"]
+    assert failed["window_end"] == first["window_end"] and failed["failures"] == 1
+    assert connectors.poll_all_connectors(at + timedelta(minutes=2), only_due=False) == 1
+    assert "watermark" not in checkpoint()
+    assert connectors.poll_all_connectors(at + timedelta(minutes=3), only_due=False) == 0
+    assert checkpoint()["watermark"] == first["window_end"]
+    assert connectors.poll_all_connectors(at + timedelta(minutes=4), only_due=False) == 3
+    assert checkpoint()["watermark"] == first["window_end"]
+    assert connectors.poll_all_connectors(at + timedelta(minutes=5), only_due=False) == 0
+    assert checkpoint()["watermark"] == "2026-12-12T12:14:00+00:00"
+    assert queries[1] == queries[2]
+    assert "sys_updated_on>=2026-12-12 12:05:00" in queries[4]
+    assert f"sys_id>{4:032x}" in queries[5]
+    assert not pages
+    with db.SessionLocal() as session:
+        assert session.query(db.EventRecord).count() == 5
