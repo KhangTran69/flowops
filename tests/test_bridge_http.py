@@ -84,3 +84,32 @@ def test_adapter_requires_reconciliation_for_transport_timeout():
     assert result.status_code == 503
     assert result.json()["reconciliation_required"] is True
     assert "private upstream detail" not in result.text
+
+
+@pytest.mark.parametrize("raw", [
+    b'{"event_id":"hr-1","event_id":"hr-2","data":{"name":"Hire","email":"hire@example.test","department":"IT"}}',
+    b'{"event_id":"hr-1","data":{"name":"Hire","email":"hire@example.test","department":"IT","department":"HR"}}',
+    b'{"event_id":"hr-1","data":{"name":"\\ud800","email":"hire@example.test","department":"IT"}}',
+])
+def test_adapter_rejects_ambiguous_or_unencodable_event(raw):
+    def upstream(request):
+        pytest.fail("Invalid HR input must not reach FlowOps")
+
+    with TestClient(bridge_http.create_app(CONFIG, transport=httpx.MockTransport(upstream))) as client:
+        result = client.post("/bridge/hr", content=raw, headers={**HEADERS, "Content-Type": "application/json"})
+    assert result.status_code == 422
+    assert result.json() == {"error": "Invalid HR event."}
+
+
+@pytest.mark.parametrize("raw", [
+    b'{"status":"replayed","delivery_id":7,"delivery_status":[]}',
+    b'{"status":"replayed","delivery_id":7,"delivery_status":"failed","delivery_status":"succeeded"}',
+])
+def test_adapter_malformed_receipt_returns_uncertain_without_leaking_payload(raw):
+    def upstream(request):
+        return httpx.Response(200, content=raw)
+
+    with TestClient(bridge_http.create_app(CONFIG, transport=httpx.MockTransport(upstream))) as client:
+        result = client.post("/bridge/hr", json=EVENT, headers=HEADERS)
+    assert result.status_code == 503
+    assert result.json() == {"error": "Delivery uncertain.", "reconciliation_required": True}
