@@ -203,3 +203,14 @@ still requires sandbox acceptance.
 ### Local legacy operator UI retirement rehearsal
 
 Set `FLOWOPS_LEGACY_UI_REHEARSAL=1` on the development backend with all three adapters simulated. The backend rejects legacy `/ui` routes and points retained landing/dashboard operator links at the loopback React console (`FLOWOPS_LEGACY_UI_CONSOLE_ORIGIN`, default `http://127.0.0.1:8787`). The API, authentication, dashboard and separate workforce legacy routes remain available. Unset the flag to restore the default UI. The isolated browser job exercises React under this configuration. This is not a production cutover: actual retirement requires protected role parity, manual accessibility acceptance, staging validation and explicit approval.
+
+For the isolated administrator preview, additionally set
+`FLOWOPS_LEGACY_WORKFORCE_UI_REHEARSAL=1` alongside
+`FLOWOPS_COMMAND_CENTER_DEV=true`, `FLOWOPS_COMMAND_CENTER_WORKFORCE_DEV=true`
+and `DEV_USER_ROLE=admin` on the local backend and console. This hides
+`/workforce/ui` and its subpaths, links retained navigation to React, and
+keeps workforce API authorization unchanged. The isolated Chromium journey
+runs with both legacy operator surfaces disabled. Unset only the workforce
+flag to restore the workforce templates without restoring other legacy
+operator routes. Production configuration is rejected; protected workforce
+browser identity and manual accessibility acceptance are still required.

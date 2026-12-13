@@ -22,7 +22,7 @@
         <a href="{{ operator_link('/ui/tickets', '/tickets') }}" {% if active == "tickets" %}aria-current="page"{% endif %}>Tickets</a>
         <a href="{{ operator_link('/ui/knowledge-base', '/knowledge-base') }}" {% if active == "knowledge_base" %}aria-current="page"{% endif %}>Knowledge base</a>
         <a href="{{ operator_link('/ui/onboarding-requests', '/requests') }}" {% if active == "onboarding" %}aria-current="page"{% endif %}>Onboarding</a>
-        <a href="/workforce/ui" {% if active in ("workforce", "employees", "approvals", "tasks", "assets", "automation") %}aria-current="page"{% endif %}>Workforce</a>
+        <a href="{{ operator_link('/workforce/ui', '/workforce') }}" {% if active in ("workforce", "employees", "approvals", "tasks", "assets", "automation") %}aria-current="page"{% endif %}>Workforce</a>
         <a href="{{ operator_link('/ui/notifications', '/deliveries') }}" {% if active == "notifications" %}aria-current="page"{% endif %}>Notifications</a>
         <a href="/notifications/pending" class="sr-only">Pending notifications API</a>
         <a href="{{ operator_link('/ui/workflow-jobs', '/jobs') }}" {% if active == "jobs" %}aria-current="page"{% endif %}>Jobs</a>

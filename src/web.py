@@ -42,8 +42,35 @@ def retirement_console_origin() -> str | None:
     return f"{parsed.scheme}://{parsed.netloc}"
 
 
-def operator_link(legacy_path: str, react_path: str) -> str:
+def workforce_retirement_console_origin() -> str | None:
+    """Require an explicitly configured local synthetic workforce console."""
+    enabled = os.environ.get("FLOWOPS_LEGACY_WORKFORCE_UI_REHEARSAL", "0")
+    if enabled == "0":
+        return None
+    if enabled != "1":
+        raise ValueError("FLOWOPS_LEGACY_WORKFORCE_UI_REHEARSAL must be 0 or 1")
     origin = retirement_console_origin()
+    if (
+        not origin
+        or os.environ.get("FLOWOPS_COMMAND_CENTER_DEV") != "true"
+        or os.environ.get("FLOWOPS_COMMAND_CENTER_WORKFORCE_DEV") != "true"
+        or os.environ.get("DEV_USER_ROLE") != "admin"
+    ):
+        raise ValueError("Workforce rehearsal requires the local administrator preview")
+    return origin
+
+
+def legacy_ui_disabled(path: str) -> bool:
+    if path == "/ui" or path.startswith("/ui/"):
+        return retirement_console_origin() is not None
+    if path == "/workforce/ui" or path.startswith("/workforce/ui/"):
+        return workforce_retirement_console_origin() is not None
+    return False
+
+
+def operator_link(legacy_path: str, react_path: str) -> str:
+    origin = (workforce_retirement_console_origin() if legacy_path == "/workforce/ui"
+              else retirement_console_origin())
     return origin + react_path if origin else legacy_path
 
 

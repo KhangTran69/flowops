@@ -20,6 +20,10 @@ work lands. It is the source of truth for *what is next*; the
 - PRs #146 and #147 add protected screenshot role separation, a linked demo journey and provider-specific connector regressions. Do not treat draft implementation as accepted production evidence.
 - The local React retirement rehearsal is opt-in, development-only, and requires simulated adapters. It does not retire workforce legacy routes or authorize production retirement. The current release gates remain in force until the corresponding protected browser, provider, accessibility and staging evidence is collected.
 
+- Corrected PRs #148 (`a97aa0a`, [CI 49092269233](https://github.com/KhangTran69/flowops/actions/runs/49092269233)) and #149 (`b4b854e`, [CI 49092286094](https://github.com/KhangTran69/flowops/actions/runs/49092286094)) passed all 14 jobs. #149 coverage: 951 passed, 94 skipped, 88.14%.
+- PR #150 (`01b27c8`, [CI 49092410472](https://github.com/KhangTran69/flowops/actions/runs/49092410472)) passed all 14 jobs: 963 passed, 94 skipped, 88.14%. Its strict event and receipt parsing rejects ambiguous JSON and classifies malformed replay results as uncertain.
+- The subsequent review-only integration includes #151 (ServiceNow adapter/polling checkpoint regression), #152 (local workforce retirement and rollback), #153 (Power Automate WDL authoring candidate and Rewst task/receipt expression), and #154 (anonymous protected-read preflight). Combined CI and external acceptance are separate requirements. The native authoring files are not verified workspace exports; the workforce rehearsal does not enable production browser access.
+
 External acceptance requires approved Entra identities and gateway configuration, scoped provider sandboxes, native workflow workspaces, manual keyboard/screen-reader review and representative protected PostgreSQL staging measurements. Hosting, public access and deployment require separate approval. None of the above candidate CI results establish those outcomes.
 
 
@@ -287,7 +291,7 @@ Scheduled owners for the documented limits (gap 6), in priority order:
 - [x] **Coverage instrumentation.** `pytest-cov` added to
       `requirements-dev.in`; floor measured from the real baseline and
       enforced by the CI `coverage` job plus `scripts/coverage.sh`:
-      **83%** (baseline 83.6% on 2026-11-28). Raise the floor as coverage
+      **87%** (original baseline 83.6% on 2026-11-28; subsequently raised). Raise the floor as coverage
       improves; never lower it to make a PR pass. The 14 `pragma: no cover`
       markers are still unaudited — review them when touching those files.
 

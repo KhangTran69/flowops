@@ -70,3 +70,19 @@ interpolation. Branch on 200 (validated receipt), 409 (reconcile), 503
 (uncertain), and input/authentication failures. Keep automatic retry disabled
 until a reconciled same-event retry is appropriate. The reference JSON documents
 this mapping; it is not an imported or executed native workflow.
+
+### Workflow builder task definition
+
+The [builder fields](signed-hr-trigger.builder.json) specify the Core HTTP
+Request task and the [receipt condition](receipt-accepted.jinja) is executable
+Jinja for the normalized HTTP task result. Use a restricted organization and
+an authenticated producer through the approved ingress integration. Bind a
+managed credential, disable redirects and automatic retry, hide task input
+and output containing HR data or credentials, and verify the actual result
+shape in the isolated workspace before enabling the transition. Route any
+failed task or false condition to stop/reconcile; do not start a second
+workflow or issue a new event ID on failure. Export the native bundle from
+that workspace only after the shared acceptance checks pass.
+
+References: https://docs.rewst.help/documentation/automations/actions-in-rewst/core-actions
+and https://docs.rewst.help/documentation/automations/workflows/task-transitions.
