@@ -668,3 +668,132 @@ def test_console_checkpoint_corrupt_metadata_is_isolated(client, config, cursor)
     assert response.json()[0]["watermark"] is None
     assert response.json()[0]["window_end"] is None
     assert client.post(f"/connectors/{cid}/recover-window", headers=ADMIN).status_code == 409
+
+
+def test_slack_verification_requires_both_ingress_and_signature(client, monkeypatch):
+    import hashlib
+    import hmac
+    import json
+    import time
+
+    signing = "synthetic-slack-signing"
+    ingress = "synthetic-slack-ingress"
+    monkeypatch.setenv("FLOWOPS_CONNECTOR_SLACK_SIGNING_SECRET", signing)
+    monkeypatch.setenv("FLOWOPS_WEBHOOK_API_KEY", ingress)
+    created = client.post("/connectors", json={
+        "name": "Slack sandbox", "connector_type": "slack",
+        "config": {"signing_secret_env": "FLOWOPS_CONNECTOR_SLACK_SIGNING_SECRET"},
+    }, headers=ADMIN)
+    assert created.status_code == 201, created.text
+    path = f"/connectors/{created.json()['id']}/webhook"
+    now = int(time.time())
+
+    def send(payload, stamp=now, key=ingress, secret=signing):
+        body = json.dumps(payload).encode()
+        signature = hmac.new(secret.encode(), b"v0:" + str(stamp).encode() + b":" + body, hashlib.sha256).hexdigest()
+        return client.post(path, content=body, headers={
+            "Content-Type": "application/json", "X-API-Key": key,
+            "X-Slack-Request-Timestamp": str(stamp), "X-Slack-Signature": "v0=" + signature,
+        })
+
+    challenge = {"type": "url_verification", "challenge": "synthetic-challenge"}
+    assert send(challenge, key="wrong").status_code == 401
+    assert send(challenge, secret="wrong").status_code == 401
+    assert send(challenge, stamp=now - 600).status_code == 401
+    assert send({"type": "url_verification", "challenge": []}).status_code == 422
+    accepted = send(challenge)
+    assert accepted.status_code == 200 and accepted.text == "synthetic-challenge"
+    assert accepted.headers["content-type"].startswith("text/plain")
+    with db.SessionLocal() as session:
+        assert session.query(db.EventRecord).count() == 0
+
+    message = {"type": "event_callback", "event_id": "Ev1", "event": {
+        "type": "message", "ts": "123.456", "channel": "C1", "text": "Synthetic message",
+    }}
+    first, second = send(message), send(message)
+    assert first.status_code == second.status_code == 201
+    assert first.json()["results"][0]["duplicate"] is False
+    assert second.json()["results"][0]["duplicate"] is True
+    with db.SessionLocal() as session:
+        assert session.query(db.EventRecord).count() == 1
+
+
+def test_jira_expired_token_recovery_preserves_frozen_window_and_delayed_updates(client, monkeypatch):
+    import hashlib
+    import json
+
+    monkeypatch.setenv("FLOWOPS_CONNECTOR_ALLOWED_HOSTS_JSON", '{"*":["j.example"]}')
+    monkeypatch.setenv("FLOWOPS_CONNECTOR_JIRA_API_TOKEN", "synthetic")
+    payload = {
+        "name": "Jira sandbox", "connector_type": "jira", "enabled": True,
+        "config": {"base_url": "https://j.example", "email": "jira@example.test",
+                   "api_token_env": "FLOWOPS_CONNECTOR_JIRA_API_TOKEN", "jql": "project=OPS",
+                   "incremental_polling": True, "track_updates": True, "provider_timezone": "UTC"},
+    }
+    created = client.post("/connectors", json=payload, headers=ADMIN)
+    assert created.status_code == 201, created.text
+    cid = created.json()["id"]
+    path = f"/connectors/{cid}"
+    at = datetime(2026, 12, 12, 12, 12, tzinfo=timezone.utc)
+    with db.SessionLocal() as session:
+        row = session.get(db.ConnectorRecord, cid)
+        row.cursor_json = json.dumps({
+            "watermark": "2026-12-12T12:00:00+00:00",
+            "config_digest": hashlib.sha256(row.config_json.encode()).hexdigest(),
+        })
+        session.commit()
+
+    def issue(identity, minute):
+        return {"id": identity, "fields": {"updated": f"2026-12-12T12:{minute}:00+0000"}}
+
+    def page(rows, token=None):
+        return {"issues": rows, "isLast": token is None, **({"nextPageToken": token} if token else {})}
+
+    pages = [
+        (200, page([issue("42", "03")], "expired-page")),
+        (400, {"errorMessages": ["synthetic expired token"]}),
+        (200, page([issue("42", "03")], "fresh-page")),
+        (200, page([issue("43", "05")])),
+        (200, page([issue("43", "05"), issue("44", "07"), issue("42", "10")])),
+    ]
+    queries = []
+
+    def get(url, **kwargs):
+        assert url == "https://j.example/rest/api/3/search/jql"
+        assert kwargs["allow_redirects"] is False
+        queries.append(kwargs["params"])
+        status, body = pages.pop(0)
+        response = connectors.requests.Response()
+        response.status_code = status
+        response._content = json.dumps(body).encode()
+        response._content_consumed = True
+        return response
+
+    def checkpoint():
+        with db.SessionLocal() as session:
+            return connectors._poll_state(session.get(db.ConnectorRecord, cid))
+
+    monkeypatch.setattr(connectors.requests, "get", get)
+    assert connectors.poll_all_connectors(at, only_due=False) == 1
+    assert connectors.poll_all_connectors(at + timedelta(minutes=1), only_due=False) == 0
+    failed = checkpoint()
+    assert failed["cursor"] == "expired-page" and failed["failures"] == 1
+    assert failed["watermark"] == "2026-12-12T12:00:00+00:00"
+    assert failed["window_end"] == "2026-12-12T12:10:00+00:00"
+    assert client.put(path, json={**payload, "enabled": False}, headers=ADMIN).status_code == 200
+    recovered = client.post(path + "/recover-window", headers=ADMIN)
+    assert recovered.status_code == 200 and "expired-page" not in recovered.text
+    assert client.put(path, json=payload, headers=ADMIN).status_code == 200
+    assert connectors.poll_all_connectors(at + timedelta(minutes=30), only_due=False) == 0
+    assert connectors.poll_all_connectors(at + timedelta(minutes=31), only_due=False) == 1
+    assert checkpoint()["watermark"] == "2026-12-12T12:10:00+00:00"
+    assert connectors.poll_all_connectors(at + timedelta(minutes=33), only_due=False) == 2
+    assert checkpoint()["watermark"] == "2026-12-12T12:43:00+00:00"
+    assert queries[1]["nextPageToken"] == "expired-page"
+    assert "nextPageToken" not in queries[2]
+    assert queries[3]["nextPageToken"] == "fresh-page"
+    assert len({query["jql"] for query in queries[:4]}) == 1
+    assert 'updated >= "2026/12/12 12:05"' in queries[4]["jql"]
+    assert not pages
+    with db.SessionLocal() as session:
+        assert session.query(db.EventRecord).count() == 4

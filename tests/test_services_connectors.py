@@ -478,3 +478,22 @@ def test_incremental_first_fetch_failure_freezes_window(fresh_db, monkeypatch):
         state = connectors._poll_state(session.get(db.ConnectorRecord, record_id))
         assert state["watermark"] == "2026-12-12T12:05:00+00:00"
         assert "window_end" not in state and state["failures"] == 0
+
+
+@pytest.mark.parametrize("reference,expected", [
+    ({"value": "a" * 32, "link": "https://snow.example/api/now/table/sys_user/example"}, "a" * 32),
+    ("a" * 32, "a" * 32), ("", None), (None, None),
+])
+def test_servicenow_reference_fields_do_not_break_incremental_pages(monkeypatch, reference, expected):
+    import json
+
+    row = {"sys_id": "b" * 32, "number": "INC42", "sys_updated_on": "2026-12-12 12:00:00",
+           "sys_mod_count": "2", "assigned_to": reference}
+    monkeypatch.setattr(connectors.requests, "get",
+                        lambda *a, **kw: _PollResponse([json.dumps({"result": [row]}).encode()]))
+    adapter = connectors.ServiceNowConnector("https://snow.example", "test", "test", track_updates=True)
+    window = connectors.PollWindow(datetime(2026, 12, 12, 12, 0, tzinfo=timezone.utc),
+                                   datetime(2026, 12, 12, 12, 1, tzinfo=timezone.utc))
+    events, cursor = adapter.fetch_page(None, None, window=window)
+    assert cursor == row["sys_id"]
+    assert events[0].payload["assigned_to"] == expected

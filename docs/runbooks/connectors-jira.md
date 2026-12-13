@@ -5,3 +5,10 @@ Use an isolated project and a least-privilege integration account with read acce
 Sandbox acceptance: verify matching and excluded projects, timestamp interpretation, paginated searches, equal-minute revisions, failed-page replay, credential revocation and rotation, and out-of-range responses. Compare observed revisions to provider records without logging tokens or raw PII. Confirm disable and restart behavior before enabling real triggers. CI uses mocked pages, not a live provider.
 
 Provider reference: https://support.atlassian.com/jira-software-cloud/docs/jql-fields/
+
+The offline expired-token regression exercises the actual Jira adapter through
+mocked HTTP pages and the real disabled-window recovery endpoint: a provider
+400 preserves the incomplete bounds, restart removes only the token, replay
+keeps earlier revisions unique, and the next overlapping window accepts a
+late revision and a revision at the previous exclusive upper boundary. This
+is a reproducible contract test, not live Jira acceptance.
