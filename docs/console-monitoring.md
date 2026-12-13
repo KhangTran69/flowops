@@ -209,4 +209,3 @@ acceptance; attach those separately before lifting any release gate.
 - The local React retirement rehearsal is opt-in, development-only, and requires simulated adapters. It does not retire workforce legacy routes or authorize production retirement. The current release gates remain in force until the corresponding protected browser, provider, accessibility and staging evidence is collected.
 
 External acceptance requires approved Entra identities and gateway configuration, scoped provider sandboxes, native workflow workspaces, manual keyboard/screen-reader review and representative protected PostgreSQL staging measurements. Hosting, public access and deployment require separate approval. None of the above candidate CI results establish those outcomes.
-
