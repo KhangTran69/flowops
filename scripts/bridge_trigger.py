@@ -23,6 +23,19 @@ class BridgeError(ValueError):
         self.retryable = retryable
 
 
+def strict_json_loads(raw: bytes | bytearray) -> Any:
+    """Reject ambiguous object members rather than silently taking the last value."""
+    def unique_object(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError("Duplicate JSON member.")
+            result[key] = value
+        return result
+
+    return json.loads(raw, object_pairs_hook=unique_object)
+
+
 def encode_event(value: Any) -> bytes:
     if not isinstance(value, dict) or set(value) != {"event_id", "data"}:
         raise BridgeError("Expected event_id and data.")
@@ -38,7 +51,10 @@ def encode_event(value: Any) -> bytes:
             raise BridgeError("Invalid HR event fields.")
     if not re.fullmatch(r"[^\s@]+@[^\s@]+", data["email"]):
         raise BridgeError("Invalid HR event email.")
-    body = json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode()
+    try:
+        body = json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode()
+    except UnicodeError:
+        raise BridgeError("Invalid HR event fields.") from None
     if len(body) > MAX_BODY:
         raise BridgeError("Event exceeds bridge size limit.")
     return body
@@ -81,10 +97,12 @@ def parse_receipt(status_code: int, payload: Any) -> dict[str, Any]:
     status = payload.get("status")
     if status == "queued":
         return {"status": status, "delivery_id": payload["delivery_id"]}
-    if status == "replayed" and payload.get("delivery_status") in {"queued", "received", "succeeded"}:
-        return {"status": status, "delivery_id": payload["delivery_id"], "delivery_status": payload["delivery_status"]}
-    if status == "replayed" and payload.get("delivery_status") in {"failed", "skipped"}:
-        raise BridgeError("Existing delivery requires operator reconciliation.")
+    delivery_status = payload.get("delivery_status")
+    if status == "replayed" and isinstance(delivery_status, str):
+        if delivery_status in {"queued", "received", "succeeded"}:
+            return {"status": status, "delivery_id": payload["delivery_id"], "delivery_status": delivery_status}
+        if delivery_status in {"failed", "skipped"}:
+            raise BridgeError("Existing delivery requires operator reconciliation.")
     raise BridgeError("Unknown receipt; reconcile before retry.", retryable=True)
 
 
@@ -101,7 +119,7 @@ def submit(client, endpoint: str, secret: str, value: Any, *, timestamp: int | N
                     raise BridgeError("Receipt exceeds size limit; reconcile before retry.", retryable=True)
                 data.extend(chunk)
             try:
-                payload = json.loads(data)
+                payload = strict_json_loads(data)
             except (ValueError, UnicodeError, RecursionError):
                 raise BridgeError("Invalid receipt; reconcile before retry.", retryable=True) from None
             return parse_receipt(response.status_code, payload)
@@ -116,9 +134,10 @@ def main() -> int:
         if len(raw) > MAX_BODY:
             raise BridgeError("Event exceeds bridge size limit.")
         try:
-            event = json.loads(raw)
+            event = strict_json_loads(raw)
         except (ValueError, UnicodeError, RecursionError):
             raise BridgeError("Expected a valid JSON HR event.") from None
+        encode_event(event)
         with httpx.Client(timeout=15, follow_redirects=False, trust_env=False) as client:
             receipt = submit(client, endpoint, secret, event)
         print(json.dumps(receipt))
