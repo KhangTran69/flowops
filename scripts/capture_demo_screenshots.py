@@ -150,7 +150,13 @@ def capture_pack(options):
                         console + "/api/flowops", data={"method": "GET", "path": path},
                         headers={"X-FlowOps-Request": "1", "X-User-Role": "admin"}, max_redirects=0,
                     )
-                    if denied.status != 403:
+                    denial = denied.json()
+                    if (
+                        denied.status not in (200, 403)
+                        or denial.get("ok") is not False
+                        or denial.get("status") != 403
+                        or "data" in denial
+                    ):
                         raise ValueError("Forged administrator header was not rejected.")
                 workforce = page.request.post(
                     console + "/api/flowops", data={"method": "GET", "path": "/workforce/employees"},
