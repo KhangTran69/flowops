@@ -60,7 +60,7 @@
 <section class="panel" aria-labelledby="offboarding-heading">
   <div class="panel-head">
     <h2 id="offboarding-heading">Offboarding progress</h2>
-    <a class="button small ghost" href="/ui/onboarding-requests">Open checklists</a>
+    <a class="button small ghost" href="{{ operator_link('/ui/onboarding-requests', '/requests') }}">Open checklists</a>
   </div>
   {% if offboarding_rows %}
   <div class="table-wrap">
@@ -70,7 +70,7 @@
         {% for row in offboarding_rows %}
         <tr>
           <td>#{{ row.id }}</td>
-          <td><a href="/ui/onboarding-requests/{{ row.id }}">{{ row.employee_name }}</a></td>
+          <td><a href="{{ operator_link('/ui/onboarding-requests/' ~ row.id, '/requests/' ~ row.id) }}">{{ row.employee_name }}</a></td>
           <td><span class="badge {{ 'ok' if row.status == 'completed' else 'info' }}">{{ row.status }}</span></td>
           <td><span class="progress"><span class="progress-fill" style="width: {{ row.percent }}%"></span></span> <span class="small muted">{{ row.completed }}/{{ row.total }}</span></td>
         </tr>
@@ -86,7 +86,7 @@
 <section class="panel" aria-labelledby="ai-heading">
   <div class="panel-head">
     <h2 id="ai-heading">AI activity</h2>
-    <a class="button small ghost" href="/ui/tickets">Open tickets</a>
+    <a class="button small ghost" href="{{ operator_link('/ui/tickets', '/tickets') }}">Open tickets</a>
   </div>
   <div class="kpi-grid">
     <div class="kpi"><span class="kpi-value">{{ ai_stats.triage }}</span><span class="kpi-label">Triage calls</span></div>
@@ -154,7 +154,7 @@
 <section class="panel" aria-labelledby="dead-heading">
   <div class="panel-head">
     <h2 id="dead-heading">Dead-letter notifications ({{ stats.failed_notifications }})</h2>
-    <a class="button small ghost" href="/ui/notifications">Manage outbox</a>
+    <a class="button small ghost" href="{{ operator_link('/ui/notifications', '/deliveries') }}">Manage outbox</a>
   </div>
   {% if failed %}
   <div class="table-wrap">
