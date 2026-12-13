@@ -82,3 +82,67 @@ def test_definition_capture_requires_separate_global_admin():
         capture.verify_admin_identity(backend, {**frontend, "email": "different"}, "synthetic-operator")
     with pytest.raises(ValueError):
         capture.verify_admin_identity(backend, {**frontend, "workforceDemo": True}, "synthetic-operator")
+
+
+class _ProbeResponse:
+    def __init__(self, status, body=None, headers=None):
+        self.status = status
+        self.body = body
+        self.headers = headers or {}
+
+    def json(self):
+        return self.body
+
+
+class _ProbeRequest:
+    def __init__(self, responses):
+        self.responses = iter(responses)
+        self.calls = []
+
+    def get(self, url, **kwargs):
+        self.calls.append((url, kwargs))
+        return next(self.responses)
+
+    post = get
+
+
+def test_anonymous_demo_boundary_uses_unfollowed_protected_probes():
+    probe = _ProbeRequest([
+        _ProbeResponse(401),
+        _ProbeResponse(302, headers={"location": "https://login.example.test"}),
+        _ProbeResponse(403),
+    ])
+    assert capture.verify_anonymous_boundary(probe, "https://app.example.test", "https://console.example.test") == {
+        "anonymous_identity_and_read_denied": True,
+    }
+    assert [url for url, _ in probe.calls] == [
+        "https://app.example.test/command-center/session",
+        "https://console.example.test/api/session",
+        "https://console.example.test/api/flowops",
+    ]
+    assert all(kwargs["max_redirects"] == 0 for _, kwargs in probe.calls)
+
+
+@pytest.mark.parametrize("unexpected", [
+    _ProbeResponse(200, {"role": "operator"}),
+    _ProbeResponse(302),
+    _ProbeResponse(404),
+    _ProbeResponse(503),
+])
+def test_anonymous_demo_boundary_rejects_success_or_unavailable_probe(unexpected):
+    probe = _ProbeRequest([_ProbeResponse(401), unexpected, _ProbeResponse(403)])
+    with pytest.raises(ValueError, match="anonymous"):
+        capture.verify_anonymous_boundary(probe, "https://app.example.test", "https://console.example.test")
+
+
+def test_protected_proxy_denial_requires_redacted_error_envelope():
+    capture.verify_proxy_denial(_ProbeResponse(200, {"ok": False, "status": 403}), (403,))
+    capture.verify_proxy_denial(_ProbeResponse(400, {"ok": False, "status": 400}), (400, 403))
+    for response in (
+        _ProbeResponse(403, {"ok": False, "status": 403, "data": []}),
+        _ProbeResponse(200, {"ok": True, "status": 403}),
+        _ProbeResponse(403, None),
+        _ProbeResponse(503, {"ok": False, "status": 403}),
+    ):
+        with pytest.raises(ValueError, match="denial"):
+            capture.verify_proxy_denial(response, (403,))
