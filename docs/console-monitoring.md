@@ -213,3 +213,23 @@ acceptance; attach those separately before lifting any release gate.
 - The subsequent review-only integration includes #151 (ServiceNow adapter/polling checkpoint regression), #152 (local workforce retirement and rollback), #153 (Power Automate WDL authoring candidate and Rewst task/receipt expression), and #154 (anonymous protected-read preflight). Combined CI and external acceptance are separate requirements. The native authoring files are not verified workspace exports; the workforce rehearsal does not enable production browser access.
 
 External acceptance requires approved Entra identities and gateway configuration, scoped provider sandboxes, native workflow workspaces, manual keyboard/screen-reader review and representative protected PostgreSQL staging measurements. Hosting, public access and deployment require separate approval. None of the above candidate CI results establish those outcomes.
+
+### Authorized protected staging read benchmark
+
+`python -m scripts.benchmark_staging_console` measures real HTTPS API reads
+with the existing closed-loop benchmark scenarios and provisional 500 ms p95
+budget. It never seeds or changes remote data. Before running it, obtain
+explicit authorization for a PostgreSQL-backed synthetic staging tenant,
+seed at least 250 tickets titled Benchmark VPN ticket and 50 workflow runs
+with synthetic employee names Bench 0 through Bench 49 using the approved
+staging fixture procedure. Set FLOWOPS_STAGING_BENCHMARK_AUTHORIZED=1,
+FLOWOPS_STAGING_BENCHMARK_ORIGIN, FLOWOPS_STAGING_BENCHMARK_TENANT (a dedicated
+benchmark-* key), FLOWOPS_STAGING_BENCHMARK_DATABASE=postgresql,
+FLOWOPS_STAGING_BENCHMARK_REVISION and a new FLOWOPS_STAGING_BENCHMARK_REPORT
+path. Supply FLOWOPS_STAGING_BENCHMARK_BEARER from the approved secret store
+for a scoped operator, never a global administrator. The tool verifies identity
+and visible fixture counts before sending the bounded workload, never follows
+redirects, reports no subject or row bodies, and exits nonzero for failed
+reads or a provisional latency budget miss. The deployed revision and database
+engine are operator declarations; verify them separately. Queue, migration,
+manual accessibility and production threshold acceptance remain distinct.

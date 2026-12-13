@@ -8,10 +8,6 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from fastapi.testclient import TestClient
-
-from src import api, db
-
 CORE_READ_TARGET_MS = 500.0
 
 
@@ -58,6 +54,10 @@ def measure(client, requests: list[tuple[str, dict]], concurrency: int) -> tuple
 
 
 def main():
+    from fastapi.testclient import TestClient
+
+    from src import api, db
+
     if os.environ.get("FLOWOPS_DISPOSABLE_BENCHMARK") != "1":
         raise RuntimeError("Benchmark requires explicitly disposable database.")
     if os.environ.get("FLOWOPS_ENVIRONMENT", "development") != "development":
