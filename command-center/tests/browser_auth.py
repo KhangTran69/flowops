@@ -43,7 +43,7 @@ def main():
             "method": "POST", "path": "/workflow-definitions", "body": {},
         }, headers={"X-FlowOps-Request": "1", "X-User-Role": "admin"})
         assert forged.status == 403
-        for path in ("/triggers", "/event-sources", "/triggers/browser-smoke-trigger/deliveries"):
+        for path in ("/triggers", "/event-sources", "/triggers/browser-smoke-trigger/deliveries", "/workflow-definitions"):
             denied = page.request.post(console + "/api/flowops", data={"method": "GET", "path": path},
                                        headers={"X-FlowOps-Request": "1", "X-User-Role": "admin"})
             assert denied.status == 403

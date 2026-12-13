@@ -163,6 +163,7 @@ fi
 
 TS="$(date +%s)"
 JOURNEY_REQUEST_ID=""
+JOURNEY_DELIVERY_ID=""
 PAUSED_REQUEST_ID=""
 
 find_request_id() {
@@ -177,6 +178,20 @@ for request in json.load(sys.stdin):
 else:
     sys.exit(1)
 ' "$employee"
+}
+
+triggered_request_id() {
+  api GET "/triggers/demo-new-hire/deliveries" | python3 -c '
+import json, sys
+delivery_id = int(sys.argv[1])
+for receipt in json.load(sys.stdin):
+    if receipt["id"] == delivery_id and receipt["event_id"] == "journey-" + sys.argv[2] and receipt["status"] == "succeeded":
+        request_id = str(receipt["request_id"])
+        if request_id.isdecimal() and int(request_id) > 0:
+            print(request_id)
+            sys.exit(0)
+sys.exit(1)
+' "$JOURNEY_DELIVERY_ID" "$TS"
 }
 
 request_item_field() {
@@ -240,28 +255,30 @@ secret, ts, body = sys.argv[1], sys.argv[2], sys.argv[3]
 print("sha256=" + hmac.new(secret.encode(), f"{ts}.".encode() + body.encode(), hashlib.sha256).hexdigest())
 PY
 )"
-  api POST "/webhooks/triggers/demo-new-hire" \
+  JOURNEY_DELIVERY_ID="$(api POST "/webhooks/triggers/demo-new-hire" \
     -H 'Content-Type: application/json' \
     -H "X-FlowOps-Timestamp: ${webhook_ts}" \
     -H "X-FlowOps-Signature: ${signature}" \
-    -d "$body" | grep -q '"status":"queued"'
+    -d "$body" | python3 -c 'import json,sys; r=json.load(sys.stdin); assert r["status"] == "queued"; print(r["delivery_id"])' )"
   echo "   delivery accepted and queued (event journey-${TS})"
-  poll_for "the triggered onboarding request" 60 \
-    find_request_id "Journey Newhire ${TS}"
-  echo "   worker processed the delivery -> onboarding request created"
+  poll_for "the triggered onboarding request" 60 triggered_request_id
+  JOURNEY_REQUEST_ID="$(triggered_request_id)"
+  api GET "/onboarding-requests/${JOURNEY_REQUEST_ID}" | python3 -c '
+import json, sys
+request = json.load(sys.stdin)
+assert request["employee_name"] == "Journey Newhire " + sys.argv[1]
+assert request["tenant_key"] == "demo" and request["definition_key"] == "onboarding-dag"
+assert request["definition_version"] == 1
+' "$TS"
+  echo "   worker processed the delivery -> pinned tenant request ${JOURNEY_REQUEST_ID}"
 }
 
 stop_workflow_run() {
   echo
   echo "== Stop 3 of 6: a workflow run takes over =="
-  echo "   A request created through the API starts a versioned DAG run; the"
-  echo "   scheduler resolves the graph and enqueues every ready step as a"
-  echo "   durable, leased job."
-  api POST "/onboarding-requests" \
-    -H 'Content-Type: application/json' \
-    -d "{\"request_type\":\"onboarding\",\"employee_name\":\"Journey Run ${TS}\",\"employee_email\":\"journey.run.${TS}@example.test\",\"department\":\"Support\",\"requester_id\":9,\"start_date\":\"2026-12-14\",\"template\":\"onboarding-dag\"}" \
-    > "${TMP_DIR}/journey-request.json"
-  JOURNEY_REQUEST_ID="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["id"])' "${TMP_DIR}/journey-request.json")"
+  echo "   Start the exact request created by the signed receipt; the"
+  echo "   scheduler resolves its published DAG and enqueues ready steps."
+  [[ -n "$JOURNEY_REQUEST_ID" ]]
   api POST "/onboarding-requests/${JOURNEY_REQUEST_ID}/run" >/dev/null
   echo "   DAG run started for request ${JOURNEY_REQUEST_ID}"
   poll_for "run steps to appear (scheduler tick)" 60 \
@@ -304,11 +321,16 @@ stop_sla() {
 stop_analytics() {
   echo
   echo "== Stop 6 of 6: analytics reflects the day =="
-  local status
-  status="$(curl --fail --silent --show-error -o /dev/null -w '%{http_code}' "${BASE_URL}/ui/analytics")"
-  [[ "$status" == 200 ]]
-  echo "   /ui/analytics renders runs by status, approval counts, SLA timers,"
-  echo "   tenants, and step bottlenecks (HTTP ${status})"
+  api GET "/analytics/summary?tenant=demo" | python3 -c '
+import json, sys
+data = json.load(sys.stdin)
+assert data["window"]["tenant_key"] == "demo"
+assert data["runs"]["total"] >= 3 and data["runs"]["by_status"].get("paused", 0) >= 1
+assert data["approvals"]["by_status"].get("completed", 0) >= 2
+assert data["sla"]["by_status"].get("fired", 0) >= 1 or data["sla"]["breached"] >= 1
+'
+  api GET "/analytics/steps?tenant=demo" | python3 -c 'import json,sys; assert isinstance(json.load(sys.stdin), list)'
+  echo "   React analytics API confirms tenant runs, approvals, SLA timers and step statistics."
 }
 
 echo

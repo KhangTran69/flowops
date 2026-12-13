@@ -51,6 +51,8 @@ def settings(environ):
             raise ValueError("Deployed capture requires both HTTPS application and console origins.")
         if not re.fullmatch(r"[0-9a-f]{40}", revision) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", tenant):
             raise ValueError("Specify the expected full deployed revision and synthetic tenant key.")
+        if environ.get("FLOWOPS_SCREENSHOT_ADMIN_AUTHORIZED") != "1" or environ.get("FLOWOPS_SCREENSHOT_INTERACTIVE") != "1":
+            raise ValueError("Complete deployed pack requires separately authorized interactive administrator capture.")
         if not environ.get("FLOWOPS_SCREENSHOT_DIR") or output.resolve() == Path("docs/assets").resolve():
             raise ValueError("Use a separate evidence directory for deployed screenshots.")
         if output.exists() and (not output.is_dir() or any(output.iterdir())):
@@ -76,6 +78,21 @@ def verify_identity(api, console, expected_tenant):
         raise ValueError("Protected demo identity, role or tenant did not match.")
     # No subject, tenant claim, credential or cookie is written to evidence.
     return {"operator_session_verified": True, "tenant_scope_verified": True}
+
+
+def verify_admin_identity(api, console, operator_subject):
+    """The definitions page requires a separate global administrator."""
+    if not isinstance(api, dict) or not isinstance(console, dict):
+        raise ValueError("Unexpected administrator identity response.")
+    subject = api.get("subject")
+    if (
+        not isinstance(subject, str) or not subject or subject == operator_subject
+        or api.get("role") != "admin" or "tenant_key" not in api or api["tenant_key"] is not None
+        or console.get("configured") is not True or console.get("role") != "admin"
+        or console.get("email") != subject or console.get("workforceDemo") is True
+    ):
+        raise ValueError("Separate global administrator identity did not match.")
+    return {"separate_global_admin_session_verified": True}
 
 
 def find_approval_run(rows):
@@ -127,12 +144,14 @@ def capture_pack(options):
                 backend = _json_response(page.request.get(app + "/command-center/session", max_redirects=0))
                 frontend = _json_response(page.request.get(console + "/api/session", max_redirects=0))
                 identity_evidence = verify_identity(backend, frontend, options["tenant"])
-                denied = page.request.post(
-                    console + "/api/flowops", data={"method": "GET", "path": "/event-sources"},
-                    headers={"X-FlowOps-Request": "1", "X-User-Role": "admin"}, max_redirects=0,
-                )
-                if denied.status != 403:
-                    raise ValueError("Forged administrator header was not rejected.")
+                operator_subject = backend["subject"]
+                for path in ("/event-sources", "/workflow-definitions"):
+                    denied = page.request.post(
+                        console + "/api/flowops", data={"method": "GET", "path": path},
+                        headers={"X-FlowOps-Request": "1", "X-User-Role": "admin"}, max_redirects=0,
+                    )
+                    if denied.status != 403:
+                        raise ValueError("Forged administrator header was not rejected.")
                 workforce = page.request.post(
                     console + "/api/flowops", data={"method": "GET", "path": "/workforce/employees"},
                     headers={"X-FlowOps-Request": "1"}, max_redirects=0,
@@ -168,12 +187,24 @@ def capture_pack(options):
                 run_id = find_approval_run(rows.get("data"))
                 capture(console + "/tickets", "tickets", "Tickets", lambda: page.locator("table:visible tbody tr").first)
                 capture(console + "/runs", "console-runs", "Workflow runs", lambda: page.locator("table:visible tbody tr").first)
-                capture(console + "/definitions", "console-definitions", "Workflow definitions",
-                        lambda: page.locator("table:visible tbody tr").first)
                 capture(console + f"/runs/{run_id}", "approval-journey", f"Run #{run_id}",
                         lambda: page.get_by_role("heading", name="Steps", exact=True))
                 capture(console + "/analytics", "analytics", "Run analytics and SLA reporting",
                         lambda: page.get_by_role("heading", name="Runs", exact=True))
+                if options["deployed"]:
+                    # Close the operator context before opening the separately
+                    # authorized administrator browser. Never reuse its cookies.
+                    context.close()
+                    context = browser.new_context(viewport=VIEWPORT)
+                    page = context.new_page()
+                    for url in dict.fromkeys((app, console)):
+                        page.goto(url)
+                        input("Complete the separately authorized administrator sign-in, then press Enter: ")
+                    backend = _json_response(page.request.get(app + "/command-center/session", max_redirects=0))
+                    frontend = _json_response(page.request.get(console + "/api/session", max_redirects=0))
+                    identity_evidence.update(verify_admin_identity(backend, frontend, operator_subject))
+                capture(console + "/definitions", "console-definitions", "Workflow definitions",
+                        lambda: page.locator("table:visible tbody tr").first)
             else:
                 # Backward-compatible local Jinja-only preview. It is never a
                 # complete deployed portfolio pack or a retirement decision.
