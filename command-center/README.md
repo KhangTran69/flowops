@@ -214,3 +214,9 @@ runs with both legacy operator surfaces disabled. Unset only the workforce
 flag to restore the workforce templates without restoring other legacy
 operator routes. Production configuration is rejected; protected workforce
 browser identity and manual accessibility acceptance are still required.
+
+Workforce mutation forms have distinct accessible names, announce the busy
+state, and focus an inline failure summary without clearing entered values.
+The synthetic browser journey checks backend validation rejection and a
+corrected retry. This is automated regression evidence, not a manual WCAG
+audit or production workforce release.

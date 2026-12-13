@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { DataState } from '../components/DataState'
 import { PageHeader, JsonView } from '../components/Basics'
 import { RecordTable, type Column } from '../components/RecordTable'
@@ -15,15 +15,32 @@ function Field({ name, label, type = 'text', required = true, maxLength = 200, i
 }
 function Form({ title, children, onSubmit, button }: { title: string; children: ReactNode; onSubmit: (values: Record<string, FormDataEntryValue>) => Promise<boolean>; button: string }) {
   const [busy, setBusy] = useState(false)
+  const [failed, setFailed] = useState(false)
+  const titleId = useId()
+  const errorSummary = useRef<HTMLParagraphElement>(null)
+  useEffect(() => { if (failed) errorSummary.current?.focus() }, [failed])
   async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault()
     if (busy) return
     const form = e.currentTarget
     const values = fields(e)
     setBusy(true)
-    try { if (await onSubmit(values)) form.reset() } finally { setBusy(false) }
+    setFailed(false)
+    try {
+      if (await onSubmit(values)) form.reset()
+      else setFailed(true)
+    } catch {
+      setFailed(true)
+    } finally {
+      setBusy(false)
+    }
   }
-  return <form className="card mb-4 space-y-3 p-4" onSubmit={submit}><h2 className="text-lg font-semibold">{title}</h2><div className="grid gap-3 sm:grid-cols-2">{children}</div><button className="btn" type="submit" disabled={busy}>{button}</button></form>
+  return <form className="card mb-4 space-y-3 p-4" aria-labelledby={titleId} aria-busy={busy} onSubmit={submit}>
+    <h2 id={titleId} className="text-lg font-semibold">{title}</h2>
+    {failed && <p ref={errorSummary} tabIndex={-1} role="alert" className="break-words text-sm">Could not save this record. Your entries are retained; review them and retry.</p>}
+    <div className="grid gap-3 sm:grid-cols-2">{children}</div>
+    <button className="btn" type="submit" disabled={busy}>{busy ? 'Saving…' : button}</button>
+  </form>
 }
 function List<T extends object>({ path, columns, query = {}, actions, before, rowKey }: { path: string; columns: Column<T>[]; query?: Record<string, unknown>; actions?: (row: T, reload: () => void) => ReactNode; before?: (reload: () => void) => ReactNode; rowKey?: (r: T) => string | number }) {
   const [page, setPage] = useState(0)
