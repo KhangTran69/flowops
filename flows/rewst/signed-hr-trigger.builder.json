@@ -1,0 +1,39 @@
+{
+  "artifactType": "rewst-builder-fields",
+  "nativeExportRequired": true,
+  "activation": "disabled until authenticated trigger and credential binding are verified",
+  "inputs": [
+    "event_id",
+    "data"
+  ],
+  "task": {
+    "name": "submit_signed_hr",
+    "action": "Core HTTP Request",
+    "fields": {
+      "URL": "<approved fixed HTTPS runner URL>/bridge/hr",
+      "Request Method": "POST",
+      "Allow Redirects": false,
+      "JSON": "{{ {'event_id': CTX.event_id, 'data': CTX.data} }}",
+      "Headers": {
+        "Content-Type": "application/json",
+        "Authorization": "<managed credential binding>"
+      },
+      "Timeout": 30,
+      "Require Success Status": false
+    },
+    "automaticRetry": false,
+    "hideTaskInputsAndOutputs": true
+  },
+  "transitions": [
+    {
+      "name": "Receipt accepted",
+      "customConditionFile": "receipt-accepted.jinja",
+      "terminal": "accepted_receipt_only"
+    },
+    {
+      "name": "All other results or task errors",
+      "terminal": "stop_and_reconcile",
+      "retry": "manual same-event only after reconciliation"
+    }
+  ]
+}

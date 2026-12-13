@@ -1,0 +1,6 @@
+{%- set receipt = RESULT.data if RESULT is mapping and RESULT.data is defined else none -%}
+{{- RESULT is mapping and RESULT.status_code is defined and RESULT.status_code is integer and RESULT.status_code == 200
+    and receipt is mapping and receipt.delivery_id is defined and receipt.delivery_id is integer
+    and receipt.delivery_id > 0 and receipt.status is defined
+    and (receipt.status == 'queued' or (receipt.status == 'replayed'
+         and receipt.delivery_status is defined and receipt.delivery_status in ['queued', 'received', 'succeeded'])) -}}
