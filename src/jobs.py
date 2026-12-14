@@ -15,7 +15,7 @@ from typing import Any
 from sqlalchemy import and_, or_, select, update
 from sqlalchemy.orm import Session
 
-from src import db, lease_clock
+from src import db, lease_clock, payloads
 
 JOB_ONBOARDING_ITEM = "onboarding.item.execute"
 JOB_TRIGGER_EXECUTE = "trigger.execute"
@@ -76,6 +76,41 @@ def enqueue_job(
     session.add(job)
     session.flush()
     return job
+
+
+def trigger_receipt(session: Session, job: db.WorkflowJobRecord) -> db.TriggerDeliveryRecord | None:
+    """Lock a matching receipt after the job row; never trust mismatched payload IDs."""
+    if job.job_type != JOB_TRIGGER_EXECUTE:
+        return None
+    payload = payloads.decode_object(job.payload_json)
+    if payload is None:
+        return None
+    delivery_id = payloads.record_id(payload.get("delivery_id"))
+    if delivery_id is None:
+        return None
+    receipt = session.execute(
+        select(db.TriggerDeliveryRecord).where(
+            db.TriggerDeliveryRecord.id == delivery_id,
+            db.TriggerDeliveryRecord.trigger_key == payload.get("trigger_key"),
+        ).with_for_update().execution_options(populate_existing=True)
+    ).scalar_one_or_none()
+    if receipt is not None and payload.get("event_id", receipt.event_id) != receipt.event_id:
+        return None
+    return receipt
+
+
+def _sync_trigger_receipt(session: Session, job_id: int, status: str, at: datetime, error: str | None = None) -> None:
+    """Keep receipt and job transitions atomic, without regressing committed success."""
+    job = session.get(db.WorkflowJobRecord, job_id, populate_existing=True)
+    if job is None:
+        return
+    receipt = trigger_receipt(session, job)
+    if receipt is None or receipt.status in {"succeeded", "skipped"}:
+        return
+    receipt.status = status
+    receipt.error = error
+    receipt.processed_at = at if status in {"failed", "skipped"} else None
+    session.flush()
 
 
 def _claimable(now: datetime):
@@ -176,6 +211,7 @@ def reap_exhausted_job(session: Session, *, now: datetime | None = None) -> db.W
                 lease_owner_token=None, lease_expires_at=None, completed_at=now, updated_at=now))
     if result.rowcount != 1:  # type: ignore[attr-defined]
         return None
+    _sync_trigger_receipt(session, job_id, "failed", now, EXHAUSTED_LEASE_ERROR)
     return session.get(table, job_id, populate_existing=True)
 
 
@@ -296,7 +332,10 @@ def fail_job(
         )
         .values(**values)
     )
-    return resulting_status if outcome.rowcount == 1 else None  # type: ignore[attr-defined]  # rowcount is CursorResult-only at runtime
+    if outcome.rowcount != 1:  # type: ignore[attr-defined]
+        return None
+    _sync_trigger_receipt(session, job_id, "failed" if terminal else "queued", now, error)
+    return resulting_status
 
 
 def retry_failed_job(
@@ -305,6 +344,12 @@ def retry_failed_job(
     """Operator action: return a failed job to the queue with a fresh budget."""
     now = lease_clock.after_row_lock(session, db.WorkflowJobRecord.id, job_id, now)
     table = db.WorkflowJobRecord
+    job = session.get(table, job_id, populate_existing=True)
+    if job is None or job.status != "failed":
+        return False
+    receipt = trigger_receipt(session, job)
+    if receipt is not None and receipt.status == "skipped":
+        return False
     result = session.execute(
         update(table).execution_options(synchronize_session=False)
         .where(and_(table.id == job_id, table.status == "failed"))
@@ -320,7 +365,10 @@ def retry_failed_job(
             updated_at=now,
         )
     )
-    return result.rowcount == 1  # type: ignore[attr-defined]  # rowcount is CursorResult-only at runtime
+    if result.rowcount != 1:  # type: ignore[attr-defined]
+        return False
+    _sync_trigger_receipt(session, job_id, "queued", now)
+    return True
 
 
 def cancel_job(
@@ -345,7 +393,10 @@ def cancel_job(
             updated_at=now,
         )
     )
-    return result.rowcount == 1  # type: ignore[attr-defined]  # rowcount is CursorResult-only at runtime
+    if result.rowcount != 1:  # type: ignore[attr-defined]
+        return False
+    _sync_trigger_receipt(session, job_id, "skipped", now, "Trigger delivery cancelled by operator.")
+    return True
 
 
 def list_jobs(

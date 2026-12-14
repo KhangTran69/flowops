@@ -12,7 +12,7 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import and_, select, update
 from sqlalchemy.orm import Session
 
-from src import db, outbox
+from src import db, lease_clock, outbox
 
 PENDING = "pending"
 FIRED = "fired"
@@ -23,7 +23,7 @@ def sync_timers(
     session: Session, request_id: int, *, now: datetime | None = None
 ) -> None:
     """Create timers for active SLA steps and cancel timers for inactive ones."""
-    at = now or db.utcnow()
+    at = lease_clock.sample(session, now)
     items = session.execute(
         select(db.ChecklistItemRecord).where(
             db.ChecklistItemRecord.request_id == request_id
@@ -61,7 +61,7 @@ def fire_due(
     lease_seconds: int = 60,
 ) -> list[db.WorkflowTimerRecord]:
     """Fire due timers once, conditionally, and enqueue escalation notices."""
-    at = now or db.utcnow()
+    at = lease_clock.sample(session, now)
     # SQLite returns naive datetimes even for timezone=True columns, so a
     # caller-provided `now` read from the database can be naive while the
     # default is aware. Normalize both sides before subtracting, matching the
@@ -77,11 +77,14 @@ def fire_due(
     ).scalars().all()
     fired: list[db.WorkflowTimerRecord] = []
     for timer_id in candidates:
+        at = lease_clock.after_row_lock(session, table.id, timer_id, now)
+        if at.tzinfo is None:
+            at = at.replace(tzinfo=timezone.utc)
         token = uuid.uuid4().hex
         result = session.execute(
             update(table)
             .execution_options(synchronize_session=False)
-            .where(and_(table.id == timer_id, table.status == PENDING))
+            .where(and_(table.id == timer_id, table.status == PENDING, table.due_at <= at))
             .values(
                 status=FIRED,
                 fired_at=at,

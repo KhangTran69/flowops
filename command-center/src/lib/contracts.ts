@@ -174,5 +174,6 @@ export type WorkforceRequestDetail = WorkforceRequest & { tasks: WorkforceTask[]
 export type WorkforceAsset = { id: number; asset_tag: string; serial_number: string | null; category: string; brand_model: string; condition: string; status: string; employee_id: number | null }
 export type WorkforceAssignment = { id: number; employee_id: number; assigned_by: string; assigned_at: string; returned_at: string | null; return_notes: string | null }
 export type WorkforceEvent = { event_id: string; event_type: string; request_id: number; delivery_status: string; workflow_status: string; attempts: number; next_attempt_at: string | null; last_error: string | null; created_at: string; delivered_at: string | null; callback_overdue: boolean }
+export type WorkforceRetryReceipt = { event_id: string; delivery_status: 'PENDING' }
 export type WorkforceReminder = { event_id: string; task_id: number; outcome: string; detail: string | null; created_at: string }
 export type WorkforceAudit = { id: number; actor_subject: string; action: string; entity_type: string; entity_id: string; detail: string | null; created_at: string }

@@ -129,7 +129,7 @@ operator value:
 - [x] **Knowledge base** (`/ui/knowledge-base`) — read-only search and category filtering
 - [ ] **Workforce module** (`/workforce/ui`) — local synthetic port covers overview,
   employees, requests/approvals, task list, asset assignment/history, simulated automation,
-  reminders and audit. Task editing and real-provider retry controls remain pending.
+  reminders and audit. Task editing and simulated recovery are implemented; real-provider retry controls remain gated.
   Production browser release remains gated until real role/identity validation.
 
 Every port must, in the same PR:
@@ -180,3 +180,13 @@ feedback rather than a native alert; failed submissions retain their values
 and idempotency key. The synthetic browser smoke exercises an invalid form,
 offboarding creation, keyboard navigation and start/pause/resume/cancel of
 its workflow run. This does not execute or validate live offboarding actions.
+
+Local automation recovery now displays the next attempt and delivered
+timestamps and exposes a confirmed retry for failed simulated delivery or
+overdue callbacks. The proxy allows only the separate simulated recovery
+endpoint, whose backend independently requires development mode, the simulated
+adapter, appropriate workforce role and tenant scope, an eligible request and
+no active lease. The unrestricted API retry route is not proxied. The browser
+journey plants a failed synthetic event, retries it and completes simulated
+provisioning. Protected-browser and API tests retain denial outside this
+scope. Real provider recovery and production role parity remain gated.

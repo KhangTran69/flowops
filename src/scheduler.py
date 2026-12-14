@@ -16,7 +16,7 @@ from collections.abc import Iterable, Sequence
 from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import and_, or_, select, update
+from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.orm import Session
 
 from src import db, jobs, lease_clock, payloads, timers, triggers, workflow
@@ -448,15 +448,36 @@ def cancel_run(session: Session, run_id: int, actor_subject: str, now: datetime 
     return run
 
 
+SWEEP_PAGE_SIZE = 100
+
+
 def tick_all(*, now: datetime | None = None, worker_id: str = "scheduler") -> list[db.WorkflowRunRecord]:
     session = db.SessionLocal()
     try:
         claimed: list[db.WorkflowRunRecord] = []
-        while True:
-            run = tick(session, now=now, worker_id=worker_id)
-            if run is None:
+        # A tick releases its lease even when a run is waiting for approval
+        # or a queued job. Visit each existing run at most once per sweep,
+        # including when another scheduler owns an earlier run.
+        table = db.WorkflowRunRecord
+        upper = session.scalar(select(func.max(table.id)).where(table.status == "running"))
+        cursor = 0
+        while upper is not None and cursor < upper:
+            ids = session.scalars(
+                select(table.id)
+                .where(table.status == "running", table.id > cursor, table.id <= upper)
+                .order_by(table.id)
+                .limit(SWEEP_PAGE_SIZE)
+            ).all()
+            if not ids:
                 break
-            claimed.append(run)
+            cursor = ids[-1]
+            for run_id in ids:
+                run = tick(session, run_id=run_id, now=now, worker_id=worker_id)
+                if run is not None:
+                    # Later ticks expire or roll back the session's records.
+                    # Keep returned snapshots readable after the sweep closes.
+                    session.expunge(run)
+                    claimed.append(run)
 
         # Tick trigger scheduler
         from src import jobs
@@ -465,13 +486,15 @@ def tick_all(*, now: datetime | None = None, worker_id: str = "scheduler") -> li
             TRIGGER_TICK_COUNTS["fired"] = TRIGGER_TICK_COUNTS.get("fired", 0) + 1
             # Record delivery first so its ID can be included in the job
             # payload consumed by the trigger worker.
-            delivery = triggers.record_delivery(
+            delivery, created = triggers.claim_delivery(
                 session,
                 trigger_key=trigger_tick.trigger_key,
                 event_id=trigger_tick.event_id,
                 payload={},
                 status="queued",
             )
+            if not created:
+                continue
             # Enqueue trigger execution job
             jobs.enqueue_job(
                 session,

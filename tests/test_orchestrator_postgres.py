@@ -140,8 +140,10 @@ def test_postgres_scheduler_run_lease_uses_database_clock(client, monkeypatch, s
         other.rollback()
         record = session.get(db.WorkflowRunRecord, run_id)
         assert record.lease_owner_token == token
+        assert 'flowops_expired_work_leases{kind="scheduler_run"} 0\n' in client.get("/metrics").text
         record.lease_expires_at = _database_now(session) - timedelta(seconds=1)
         session.commit()
+        assert 'flowops_expired_work_leases{kind="scheduler_run"} 1\n' in client.get("/metrics").text
 
         # A slow host can still advance an actually expired lease, and the
         # normal tick must release its lease and record a database timestamp.
@@ -150,6 +152,7 @@ def test_postgres_scheduler_run_lease_uses_database_clock(client, monkeypatch, s
         assert advanced is not None
         assert advanced.lease_owner_token is None and advanced.lease_expires_at is None
         assert before <= advanced.last_tick_at <= _database_now(other)
+        assert 'flowops_expired_work_leases{kind="scheduler_run"} 0\n' in client.get("/metrics").text
         session.expire_all()
         assert session.get(db.WorkflowRunRecord, run_id).lease_owner_token is None
 
@@ -157,3 +160,58 @@ def test_postgres_scheduler_run_lease_uses_database_clock(client, monkeypatch, s
         assert cancelled.status == "cancelled"
         assert before <= cancelled.completed_at <= _database_now(other)
         other.commit()
+
+
+def test_postgres_sweep_skips_leased_run_and_visits_later_waiting_run(client, monkeypatch):
+    from src.services import connectors
+
+    with db.SessionLocal() as session:
+        now = db.utcnow()
+        ids = []
+        for index in range(3):
+            request = db.OnboardingRequestRecord(
+                request_type="onboarding",
+                employee_name=f"Sweep {index}",
+                employee_email=f"sweep-{index}@example.test",
+                department="IT",
+                requester_id=7,
+            )
+            session.add(request)
+            session.flush()
+            session.add(db.ChecklistItemRecord(
+                request_id=request.id, step="Gated", step_key="gated",
+                queue="it", requires_approval=True, status="pending", action="none",
+            ))
+            session.flush()
+            ids.append(scheduler.start_run(session, request.id, now=now).id)
+        held = session.get(db.WorkflowRunRecord, ids[1])
+        held.lease_owner_token = "another-scheduler"
+        held.lease_expires_at = now + timedelta(minutes=5)
+        session.commit()
+
+        real_tick = scheduler.tick
+        seen = []
+
+        def once_per_run(session, run_id=None, **kwargs):
+            assert run_id is not None and run_id not in seen
+            seen.append(run_id)
+            return real_tick(session, run_id=run_id, **kwargs)
+
+        monkeypatch.setattr(scheduler, "tick", once_per_run)
+        monkeypatch.setattr(scheduler, "SWEEP_PAGE_SIZE", 1)
+        polls = []
+
+        def fake_poll(*, now=None):
+            polls.append(now)
+            return 0
+
+        monkeypatch.setattr(connectors, "poll_all_connectors", fake_poll)
+        advanced = scheduler.tick_all(now=now)
+        assert seen == ids
+        assert [(run.id, run.status) for run in advanced] == [
+            (ids[0], "running"), (ids[2], "running"),
+        ]
+        assert polls == [now]
+        session.refresh(held)
+        assert held.lease_owner_token == "another-scheduler"
+        assert session.query(db.WorkflowJobRecord).count() == 0
