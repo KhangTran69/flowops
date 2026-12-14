@@ -6,11 +6,14 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 
 import pytest
+from fastapi import Response
 from fastapi.testclient import TestClient
 
 from src import api, db
+from src.auth import Actor
 from src.onboarding import OFFBOARDING_STEPS, ONBOARDING_STEPS
 from src.routes import onboarding as onboarding_routes
+from src.schemas import OnboardingRequestIn
 
 VALID_ONBOARDING = {
     "request_type": "onboarding",
@@ -78,6 +81,29 @@ def test_create_onboarding_generates_checklist(client):
     assert body["employee_email"] == "jane@example.com"  # normalized
     assert len(body["checklist"]) == len(ONBOARDING_STEPS)
     assert all(item["status"] == "pending" for item in body["checklist"])
+
+
+@pytest.mark.parametrize("key", [None, "durable-before-response"])
+def test_created_request_visible_before_dependency_cleanup(client, key):
+    _ensure_tables()
+    with db.SessionLocal() as writer:
+        result = onboarding_routes.create_onboarding_request(
+            OnboardingRequestIn.model_validate(VALID_ONBOARDING),
+            Response(),
+            actor=Actor("test-operator", ("automation.operator",)),
+            session=writer,
+            idempotency_key=key,
+        )
+        # A different request can arrive as soon as the caller gets the 201.
+        # Do not let the original dependency commit on our behalf.
+        with db.SessionLocal() as reader:
+            record = reader.get(db.OnboardingRequestRecord, result.id)
+            assert record is not None
+            assert record.employee_name == VALID_ONBOARDING["employee_name"]
+            assert reader.query(db.ChecklistItemRecord).filter_by(request_id=result.id).count() == len(ONBOARDING_STEPS)
+        started = client.post(f"/onboarding-requests/{result.id}/run")
+        assert started.status_code == 200
+        assert started.json()["request_id"] == result.id
 
 
 def test_create_offboarding_uses_offboarding_template(client):
