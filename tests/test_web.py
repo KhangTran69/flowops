@@ -267,3 +267,54 @@ def test_retirement_rehearsal_refuses_production(monkeypatch):
     monkeypatch.setenv("FLOWOPS_ENVIRONMENT", "production")
     with pytest.raises(ValueError, match="simulated development"):
         web.retirement_console_origin()
+
+
+def test_workforce_retirement_requires_explicit_preview_and_can_roll_back(client, monkeypatch):
+    monkeypatch.setenv("FLOWOPS_ENVIRONMENT", "development")
+    for adapter in ("ACTION", "AI", "AUTOMATION"):
+        monkeypatch.setenv(f"FLOWOPS_{adapter}_ADAPTER", "simulated")
+    monkeypatch.setenv("FLOWOPS_LEGACY_UI_REHEARSAL", "1")
+    monkeypatch.setenv("FLOWOPS_LEGACY_WORKFORCE_UI_REHEARSAL", "1")
+    with pytest.raises(ValueError, match="administrator preview"):
+        web.workforce_retirement_console_origin()
+    monkeypatch.setenv("FLOWOPS_COMMAND_CENTER_DEV", "true")
+    monkeypatch.setenv("FLOWOPS_COMMAND_CENTER_WORKFORCE_DEV", "true")
+    monkeypatch.setenv("DEV_USER_ROLE", "admin")
+    monkeypatch.setenv("FLOWOPS_LEGACY_UI_CONSOLE_ORIGIN", "http://127.0.0.1:8787")
+    db._ensure_tables()
+    for path in ("/workforce/ui", "/workforce/ui/employees", "/workforce/ui/onboarding/1",
+                 "/workforce/ui/tasks", "/workforce/ui/automation", "/workforce/ui/audit"):
+        response = client.get(path)
+        assert response.status_code == 404
+        assert response.headers.get("X-Correlation-ID")
+    assert client.get("/workforce/dashboard").status_code == 200
+    assert 'href="http://127.0.0.1:8787/workforce"' in client.get("/").text
+    monkeypatch.delenv("FLOWOPS_LEGACY_WORKFORCE_UI_REHEARSAL")
+    assert client.get("/workforce/ui").status_code == 200
+    assert 'href="/workforce/ui"' in client.get("/").text
+    assert client.get("/ui/tickets").status_code == 404
+
+
+@pytest.mark.parametrize("key,value", [
+    ("FLOWOPS_ENVIRONMENT", "production"),
+    ("FLOWOPS_AUTOMATION_ADAPTER", "live"),
+    ("DEV_USER_ROLE", "operator"),
+    ("FLOWOPS_LEGACY_UI_REHEARSAL", "0"),
+    ("FLOWOPS_LEGACY_WORKFORCE_UI_REHEARSAL", "invalid"),
+])
+def test_workforce_retirement_rejects_incompatible_configuration(monkeypatch, key, value):
+    for name, setting in {
+        "FLOWOPS_ENVIRONMENT": "development",
+        "FLOWOPS_ACTION_ADAPTER": "simulated",
+        "FLOWOPS_AI_ADAPTER": "simulated",
+        "FLOWOPS_AUTOMATION_ADAPTER": "simulated",
+        "FLOWOPS_LEGACY_UI_REHEARSAL": "1",
+        "FLOWOPS_LEGACY_WORKFORCE_UI_REHEARSAL": "1",
+        "FLOWOPS_COMMAND_CENTER_DEV": "true",
+        "FLOWOPS_COMMAND_CENTER_WORKFORCE_DEV": "true",
+        "DEV_USER_ROLE": "admin",
+    }.items():
+        monkeypatch.setenv(name, setting)
+    monkeypatch.setenv(key, value)
+    with pytest.raises(ValueError):
+        web.workforce_retirement_console_origin()

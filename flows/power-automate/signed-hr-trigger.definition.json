@@ -1,0 +1,290 @@
+{
+  "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "BridgeUri": {
+      "type": "String"
+    },
+    "BridgeIngress": {
+      "type": "SecureString"
+    }
+  },
+  "triggers": {
+    "Receive_HR": {
+      "type": "Request",
+      "kind": "Http",
+      "inputs": {
+        "method": "POST",
+        "schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "event_id",
+            "data"
+          ],
+          "properties": {
+            "event_id": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9._:-]{1,128}$"
+            },
+            "data": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "name",
+                "email",
+                "department"
+              ],
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                },
+                "email": {
+                  "type": "string",
+                  "minLength": 3,
+                  "maxLength": 255,
+                  "pattern": "^[^\\s@]+@[^\\s@]+$"
+                },
+                "department": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 120
+                }
+              }
+            }
+          }
+        }
+      },
+      "runtimeConfiguration": {
+        "secureData": {
+          "properties": [
+            "inputs",
+            "outputs"
+          ]
+        }
+      }
+    }
+  },
+  "actions": {
+    "Submit": {
+      "type": "Http",
+      "inputs": {
+        "method": "POST",
+        "uri": "@parameters('BridgeUri')",
+        "headers": {
+          "Content-Type": "application/json",
+          "Authorization": "@concat('Bearer ', parameters('BridgeIngress'))"
+        },
+        "body": "@triggerBody()",
+        "retryPolicy": {
+          "type": "none"
+        }
+      },
+      "operationOptions": "DisableAsyncPattern",
+      "runtimeConfiguration": {
+        "secureData": {
+          "properties": [
+            "inputs",
+            "outputs"
+          ]
+        }
+      },
+      "runAfter": {}
+    },
+    "Check_HTTP": {
+      "type": "If",
+      "expression": {
+        "equals": [
+          "@outputs('Submit')?['statusCode']",
+          200
+        ]
+      },
+      "runAfter": {
+        "Submit": [
+          "Succeeded",
+          "Failed",
+          "TimedOut"
+        ]
+      },
+      "actions": {
+        "Parse_receipt": {
+          "type": "ParseJson",
+          "inputs": {
+            "content": "@body('Submit')",
+            "schema": {
+              "type": "object",
+              "required": [
+                "status",
+                "delivery_id"
+              ],
+              "properties": {
+                "status": {
+                  "type": "string"
+                },
+                "delivery_id": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "delivery_status": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "runtimeConfiguration": {
+            "secureData": {
+              "properties": [
+                "inputs",
+                "outputs"
+              ]
+            }
+          },
+          "runAfter": {}
+        },
+        "Validate_receipt": {
+          "type": "If",
+          "runAfter": {
+            "Parse_receipt": [
+              "Succeeded"
+            ]
+          },
+          "expression": {
+            "and": [
+              {
+                "greater": [
+                  "@body('Parse_receipt')?['delivery_id']",
+                  0
+                ]
+              },
+              {
+                "or": [
+                  {
+                    "equals": [
+                      "@body('Parse_receipt')?['status']",
+                      "queued"
+                    ]
+                  },
+                  {
+                    "and": [
+                      {
+                        "equals": [
+                          "@body('Parse_receipt')?['status']",
+                          "replayed"
+                        ]
+                      },
+                      {
+                        "contains": [
+                          [
+                            "queued",
+                            "received",
+                            "succeeded"
+                          ],
+                          "@body('Parse_receipt')?['delivery_status']"
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          },
+          "actions": {
+            "Accepted": {
+              "type": "Response",
+              "kind": "Http",
+              "inputs": {
+                "statusCode": 202,
+                "body": {
+                  "status": "@body('Parse_receipt')?['status']",
+                  "delivery_id": "@body('Parse_receipt')?['delivery_id']"
+                }
+              },
+              "runtimeConfiguration": {
+                "secureData": {
+                  "properties": [
+                    "inputs",
+                    "outputs"
+                  ]
+                }
+              }
+            }
+          },
+          "else": {
+            "actions": {
+              "Unknown_receipt": {
+                "type": "Response",
+                "kind": "Http",
+                "inputs": {
+                  "statusCode": 503,
+                  "body": {
+                    "error": "Delivery uncertain.",
+                    "reconciliation_required": true
+                  }
+                },
+                "runtimeConfiguration": {
+                  "secureData": {
+                    "properties": [
+                      "inputs",
+                      "outputs"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "Invalid_receipt": {
+          "type": "Response",
+          "kind": "Http",
+          "inputs": {
+            "statusCode": 503,
+            "body": {
+              "error": "Delivery uncertain.",
+              "reconciliation_required": true
+            }
+          },
+          "runtimeConfiguration": {
+            "secureData": {
+              "properties": [
+                "inputs",
+                "outputs"
+              ]
+            }
+          },
+          "runAfter": {
+            "Parse_receipt": [
+              "Failed",
+              "TimedOut"
+            ]
+          }
+        }
+      },
+      "else": {
+        "actions": {
+          "Stop_or_reconcile": {
+            "type": "Response",
+            "kind": "Http",
+            "inputs": {
+              "statusCode": "@if(contains(createArray(401,409,413,415,422), coalesce(outputs('Submit')?['statusCode'], 0)), outputs('Submit')?['statusCode'], 503)",
+              "body": {
+                "error": "Delivery not accepted.",
+                "reconciliation_required": true
+              }
+            },
+            "runtimeConfiguration": {
+              "secureData": {
+                "properties": [
+                  "inputs",
+                  "outputs"
+                ]
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "outputs": {}
+}

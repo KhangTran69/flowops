@@ -123,6 +123,37 @@ def _json_response(response):
     return response.json()
 
 
+def verify_anonymous_boundary(request, app, console):
+    """Require a clean browser context to fail all protected identity/read probes."""
+    headers = {"X-FlowOps-Request": "1", "X-User-Role": "admin"}
+    responses = (
+        request.get(app + "/command-center/session", headers=headers, max_redirects=0),
+        request.get(console + "/api/session", headers=headers, max_redirects=0),
+        request.post(console + "/api/flowops", headers=headers, max_redirects=0,
+                     data={"method": "GET", "path": "/tickets"}),
+    )
+    for response in responses:
+        if response.status in (401, 403):
+            continue
+        if response.status in (302, 303, 307, 308) and response.headers.get("location"):
+            continue
+        raise ValueError("Protected demo did not deny the anonymous identity/read probe.")
+    return {"anonymous_identity_and_read_denied": True}
+
+
+def verify_proxy_denial(response, allowed_statuses):
+    """A proxy error envelope must be a denial without protected data."""
+    denial = response.json()
+    if (
+        response.status not in (200, *allowed_statuses)
+        or not isinstance(denial, dict)
+        or denial.get("ok") is not False
+        or denial.get("status") not in allowed_statuses
+        or "data" in denial
+    ):
+        raise ValueError("Protected proxy denial did not match the expected boundary.")
+
+
 def capture_pack(options):
     from playwright.sync_api import expect, sync_playwright
 
@@ -136,6 +167,8 @@ def capture_pack(options):
         captured = []
         identity_evidence = {}
         try:
+            if options["deployed"]:
+                identity_evidence.update(verify_anonymous_boundary(page.request, app, console))
             if options["interactive"]:
                 for url in dict.fromkeys(url for url in (app, console) if url):
                     page.goto(url)
@@ -143,27 +176,19 @@ def capture_pack(options):
             if options["deployed"]:
                 backend = _json_response(page.request.get(app + "/command-center/session", max_redirects=0))
                 frontend = _json_response(page.request.get(console + "/api/session", max_redirects=0))
-                identity_evidence = verify_identity(backend, frontend, options["tenant"])
+                identity_evidence.update(verify_identity(backend, frontend, options["tenant"]))
                 operator_subject = backend["subject"]
                 for path in ("/event-sources", "/workflow-definitions"):
                     denied = page.request.post(
                         console + "/api/flowops", data={"method": "GET", "path": path},
                         headers={"X-FlowOps-Request": "1", "X-User-Role": "admin"}, max_redirects=0,
                     )
-                    denial = denied.json()
-                    if (
-                        denied.status not in (200, 403)
-                        or denial.get("ok") is not False
-                        or denial.get("status") != 403
-                        or "data" in denial
-                    ):
-                        raise ValueError("Forged administrator header was not rejected.")
+                    verify_proxy_denial(denied, (403,))
                 workforce = page.request.post(
                     console + "/api/flowops", data={"method": "GET", "path": "/workforce/employees"},
                     headers={"X-FlowOps-Request": "1"}, max_redirects=0,
                 )
-                if workforce.status not in (400, 403):
-                    raise ValueError("Unreleased workforce browser path was not denied.")
+                verify_proxy_denial(workforce, (400, 403))
                 identity_evidence.update(forged_admin_denied=True, workforce_gate_preserved=True)
 
             def capture(url, name, heading, content=None):
@@ -203,6 +228,8 @@ def capture_pack(options):
                     context.close()
                     context = browser.new_context(viewport=VIEWPORT)
                     page = context.new_page()
+                    verify_anonymous_boundary(page.request, app, console)
+                    identity_evidence["fresh_admin_context_anonymous_denied"] = True
                     for url in dict.fromkeys((app, console)):
                         page.goto(url)
                         input("Complete the separately authorized administrator sign-in, then press Enter: ")

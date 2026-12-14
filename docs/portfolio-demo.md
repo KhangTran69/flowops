@@ -364,3 +364,12 @@ the real deployed revision separately and review each screenshot for synthetic
 data before publishing. Local previews are not deployed evidence.
 
 CI additionally exercises the complete React screenshot pack against a fresh loopback-only simulated database. That local artifact check is not deployed evidence.
+
+Protected screenshot capture also probes the backend identity endpoint, console
+identity endpoint and ticket read proxy from the fresh anonymous operator
+context before interactive sign-in. The separately opened administrator
+context must repeat the denial check before its own sign-in. A success,
+unavailable probe or unexpected redirect fails the capture; proxy denials
+must contain a failure envelope and no protected data. This verifies the
+configured demo boundary only when the procedure is actually executed in an
+authorized deployment. It is not independent identity-provider acceptance.

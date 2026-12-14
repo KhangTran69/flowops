@@ -138,3 +138,19 @@ interpolation. Branch on 200 (validated receipt), 409 (reconcile), 503
 (uncertain), and input/authentication failures. Keep automatic retry disabled
 until a reconciled same-event retry is appropriate. The reference JSON documents
 this mapping; it is not an imported or executed native workflow.
+
+### Cloud-flow authoring definition
+
+The [WDL definition](signed-hr-trigger.definition.json) contains the HTTP action,
+explicit no-retry policy, secure inputs/outputs, receipt parser and conditional
+response paths. It is an authoring candidate, not a solution ZIP or an enabled
+trigger. Bind BridgeUri to the approved fixed HTTPS runner /bridge/hr endpoint
+and BridgeIngress through a managed secret reference in the isolated solution.
+Require Microsoft Entra OAuth for the HTTP request trigger and restrict it to
+the authorized producer principal(s) before enabling it. Review the actual
+saved designer definition, secure run history, redirect behavior and every
+failure branch before activation. Do not deploy an anonymous request trigger.
+Use the shared sandbox acceptance matrix and export from the actual workspace.
+
+References: https://learn.microsoft.com/en-us/power-automate/manage-flows-with-code
+and https://learn.microsoft.com/en-us/power-automate/guidance/coding-guidelines/use-secure-inputs-outputs-triggers.

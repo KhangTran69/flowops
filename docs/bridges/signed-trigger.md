@@ -101,3 +101,9 @@ The adapter does not start or approve a workflow. Offline tests use mocked
 upstream transport and verify authentication, signature, replay, bounded input,
 redirect rejection and uncertain outcomes. Native platform export, import,
 credential binding and actual execution remain separate acceptance steps.
+
+The HTTP adapter and command-line runner reject duplicate JSON object members
+(including nested HR fields) and text that cannot be encoded as UTF-8 before
+sending the event. A malformed upstream receipt, including duplicate fields
+or a non-string replay status, is an uncertain result requiring reconciliation;
+it must never be interpreted as a successful delivery or silently retried.

@@ -113,6 +113,7 @@ async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
 
     rate_limit.validate_configuration()
     web.retirement_console_origin()
+    web.workforce_retirement_console_origin()
     yield
 
 app = FastAPI(
@@ -175,8 +176,11 @@ async def correlation_and_metrics(request: Request, call_next):
     """Attach a correlation id, resolve UI sessions, and count requests."""
     correlation_id = request.headers.get("X-Correlation-ID") or uuid.uuid4().hex
     request.state.correlation_id = correlation_id
-    if web.retirement_console_origin() and (request.url.path == "/ui" or request.url.path.startswith("/ui/")):
-        return JSONResponse(status_code=404, content={"detail": "Legacy operator UI disabled for rehearsal"})
+    if web.legacy_ui_disabled(request.url.path):
+        return JSONResponse(
+            status_code=404, content={"detail": "Legacy operator UI disabled for rehearsal"},
+            headers={"X-Correlation-ID": correlation_id},
+        )
     session = ui_session.read_session(request)
     request.state.ui_session = session
     request.state.actor = (
