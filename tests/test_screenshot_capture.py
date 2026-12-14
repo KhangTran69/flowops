@@ -24,6 +24,9 @@ def test_deployed_capture_requires_explicit_scope(tmp_path):
     with pytest.raises(ValueError, match="revision"):
         capture.settings(env)
     env.update(FLOWOPS_SCREENSHOT_REVISION="a" * 40, FLOWOPS_SCREENSHOT_EXPECTED_TENANT="demo")
+    with pytest.raises(ValueError, match="administrator"):
+        capture.settings(env)
+    env.update(FLOWOPS_SCREENSHOT_ADMIN_AUTHORIZED="1", FLOWOPS_SCREENSHOT_INTERACTIVE="1")
     options = capture.settings(env)
     assert options["deployed"] and options["tenant"] == "demo"
     options["output"].mkdir()
@@ -61,3 +64,21 @@ def test_approval_capture_requires_exactly_one_seeded_pending_gate():
                  [{**row, "checklist": [{"requires_approval": True, "status": "approved"}]}]):
         with pytest.raises(ValueError):
             capture.find_approval_run(rows)
+
+
+def test_definition_capture_requires_separate_global_admin():
+    backend = {"subject": "synthetic-admin", "role": "admin", "tenant_key": None}
+    frontend = {"email": "synthetic-admin", "role": "admin", "configured": True}
+    assert capture.verify_admin_identity(backend, frontend, "synthetic-operator") == {
+        "separate_global_admin_session_verified": True,
+    }
+    for changed in ({**backend, "tenant_key": "demo"}, {**backend, "role": "operator"},
+                    {"subject": "synthetic-admin", "role": "admin"}):
+        with pytest.raises(ValueError):
+            capture.verify_admin_identity(changed, frontend, "synthetic-operator")
+    with pytest.raises(ValueError):
+        capture.verify_admin_identity(backend, frontend, "synthetic-admin")
+    with pytest.raises(ValueError):
+        capture.verify_admin_identity(backend, {**frontend, "email": "different"}, "synthetic-operator")
+    with pytest.raises(ValueError):
+        capture.verify_admin_identity(backend, {**frontend, "workforceDemo": True}, "synthetic-operator")

@@ -41,9 +41,9 @@ The stops, in order:
    `demo-source` webhook secret, signs a new-hire event (HMAC over
    `timestamp.body`), and the durable job queue turns the delivery into an
    onboarding request pinned to `onboarding-dag`.
-3. **A workflow run takes over** — a request created through the API starts
-   a versioned DAG run; the scheduler enqueues every ready step as a
-   durable, leased job.
+3. **A workflow run takes over** — the exact request ID from the successful
+   signed receipt is checked for tenant and published definition, then started
+   through the API; the scheduler enqueues ready steps as durable jobs.
 4. **The human approval gate holds** — approval-required steps stay pending
    until the journey approves them; only then do the step jobs run.
 5. **An SLA timer escalates** — the seeded paused run's first step breached
@@ -51,8 +51,9 @@ The stops, in order:
    `onboarding.step.overdue`, re-queues the step to `it-management`, and
    writes an escalation notification. The run itself stays paused, awaiting
    its operator.
-6. **Analytics reflects the day** — `/ui/analytics` shows runs by status,
-   approval counts, SLA timers, tenants, and step bottlenecks.
+6. **Analytics reflects the day** — the same tenant-scoped APIs used by React
+   validate run status, completed approvals, SLA escalation and step statistics.
+   The guided journey no longer depends on the Jinja analytics route.
 
 Point the journey at a deployed stack with
 `FLOWOPS_DEMO_URL=https://… FLOWOPS_DEMO_TOKEN=… ./scripts/demo_smoke.sh
@@ -186,8 +187,8 @@ permission is changed by the demo.
   than breaking ticket intake.
 - SQLite keeps local setup simple; the same SQLAlchemy models support
   PostgreSQL through `FLOWOPS_DATABASE_URL`.
-- Authentication and real Microsoft 365 actions are deliberately deferred; the
-  current app is a localhost learning prototype, not production software.
+- Authentication is implemented at the API and gateway boundaries; real Entra
+  acceptance and Microsoft 365 execution remain gated.
 
 ## Verification commands
 
@@ -329,14 +330,17 @@ run the demo.
 
 Only after the maintainer approves a dedicated synthetic demo and its real
 Entra/gateway configuration, use an ephemeral browser to sign in as the
-approved tenant-scoped operator. Do not use real customer data, global-admin
-credentials, a shared bearer token, or an exported browser session. Install
-Playwright and Chromium in the local reviewer environment.
+approved tenant-scoped operator. The definitions page is global-admin-only;
+complete the separately authorized administrator capture in a fresh browser
+context after the operator context is closed. Use distinct synthetic accounts
+only, no real customer data, shared bearer token, or exported browser session.
+Install Playwright and Chromium in the local reviewer environment.
 
 ```bash
 FLOWOPS_DEMO_URL=https://approved-demo.example.invalid \
 FLOWOPS_CONSOLE_URL=https://approved-console.example.invalid \
 FLOWOPS_SCREENSHOT_AUTHORIZED_DEMO=1 \
+FLOWOPS_SCREENSHOT_ADMIN_AUTHORIZED=1 \
 FLOWOPS_SCREENSHOT_EXPECTED_TENANT=demo \
 FLOWOPS_SCREENSHOT_REVISION=REPLACE_WITH_FULL_DEPLOYED_COMMIT_SHA \
 FLOWOPS_SCREENSHOT_DIR=./evidence/deployed-demo \
@@ -347,11 +351,12 @@ python scripts/capture_demo_screenshots.py
 Replace the placeholders with the separately authorized demo endpoints and
 revision. The directory must be new/empty; the operator completes interactive
 sign-in, never enters credentials into the script. The tool verifies the
-gateway/API identity and tenant agree, denies a forged admin read and the
-unreleased workforce browser route, and reads the unique seeded paused
-approval fixture. It captures landing, dashboard, tickets, React runs,
-definitions, approval journey and analytics only after checking the route
-and expected visible content. It does not start workflows or make changes.
+gateway/API identity and tenant agree, denies forged admin reads (including
+definitions) and the unreleased workforce browser route, and reads the unique
+seeded paused approval fixture. It captures landing, dashboard, tickets,
+React runs, approval journey and analytics in the operator context. It then
+requires a different verified global administrator in a new context for the
+definitions screenshot alone. Both contexts check the route and visible content. It does not start workflows or make changes.
 A failed check produces no new accepted manifest; no page content, identity
 subject or credential is logged. The manifest records hashes and the
 operator-supplied revision, not independent deployment attestation. Verify
