@@ -198,3 +198,8 @@ The browser cannot read raw config or continuation tokens, enable sources,
 poll providers, or invoke full-scan restart. Replaying an incomplete window
 retains its watermark and event fingerprints. Production provider operation
 still requires sandbox acceptance.
+
+
+### Local legacy operator UI retirement rehearsal
+
+Set `FLOWOPS_LEGACY_UI_REHEARSAL=1` on the development backend with all three adapters simulated. The backend rejects legacy `/ui` routes and points retained landing/dashboard operator links at the loopback React console (`FLOWOPS_LEGACY_UI_CONSOLE_ORIGIN`, default `http://127.0.0.1:8787`). The API, authentication, dashboard and separate workforce legacy routes remain available. Unset the flag to restore the default UI. The isolated browser job exercises React under this configuration. This is not a production cutover: actual retirement requires protected role parity, manual accessibility acceptance, staging validation and explicit approval.
