@@ -99,10 +99,13 @@ def test_postgres_sla_timer_uses_database_clock(client, monkeypatch, skew_hours)
             session.execute(select(func.clock_timestamp())).scalar_one() + timedelta(minutes=5)
         )
         assert timers.fire_due(session) == []
+        assert "flowops_overdue_sla_timers 0\n" in client.get("/metrics").text
         timer.due_at = actual - timedelta(seconds=1)
         session.commit()
+        assert "flowops_overdue_sla_timers 1\n" in client.get("/metrics").text
         fired = timers.fire_due(session)
         assert len(fired) == 1 and fired[0].attempts == 1
         assert actual <= fired[0].fired_at <= session.execute(select(func.clock_timestamp())).scalar_one()
         session.commit()
         assert timers.fire_due(session) == []
+        assert "flowops_overdue_sla_timers 0\n" in client.get("/metrics").text

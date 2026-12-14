@@ -294,3 +294,129 @@ def test_servicenow_revision_mode_distinguishes_same_second_updates(monkeypatch)
     row.pop("sys_mod_count")
     with pytest.raises(ValueError, match="revision"):
         tracked.fetch_page(None, None)
+
+
+def test_incremental_window_is_frozen_and_never_moves_backwards():
+    at = datetime(2026, 12, 12, 12, 8, 45, tzinfo=timezone.utc)
+    watermark = "2026-12-12T12:00:00+00:00"
+    window = connectors._incremental_window({"watermark": watermark}, at)
+    assert window.start == datetime(2026, 12, 12, 11, 55, tzinfo=timezone.utc)
+    assert window.end == datetime(2026, 12, 12, 12, 6, tzinfo=timezone.utc)
+    assert connectors._incremental_window(
+        {"watermark": watermark, "window_end": window.end.isoformat(), "cursor": "next"},
+        at + timedelta(hours=1),
+    ) == window
+    assert connectors._incremental_window({"watermark": watermark}, at - timedelta(hours=1)) is None
+    with pytest.raises(ValueError, match="missing its window"):
+        connectors._incremental_window({"cursor": "next"}, at)
+    for bad in (123, "2026-12-12T12:00:01+00:00", "2026-12-12T12:00:00"):
+        with pytest.raises(ValueError, match="watermark"):
+            connectors._incremental_window({"watermark": bad}, at)
+    with pytest.raises(ValueError, match="Invalid incremental polling window"):
+        connectors._incremental_window({"watermark": watermark, "window_end": watermark}, at)
+
+
+@pytest.mark.parametrize("config, message", [
+    ({"incremental_polling": "true"}, "boolean"),
+    ({"incremental_polling": True}, "track_updates"),
+    ({"incremental_polling": True, "track_updates": True, "provider_timezone": "Asia/Manila"}, "timezone"),
+    ({"incremental_polling": True, "track_updates": True, "provider_timezone": "UTC", "jql": "project=OPS ORDER BY updated"}, "ORDER BY"),
+])
+def test_incremental_config_requires_explicit_safe_provider_settings(config, message):
+    base = {"base_url": "https://j.example", "email": "e", "api_token_env": "FLOWOPS_CONNECTOR_JIRA_API_TOKEN", "jql": "project=OPS"}
+    with pytest.raises(ValueError, match=message):
+        connectors.validate_connector_config(
+            "jira", {**base, **config}, environ={"FLOWOPS_CONNECTOR_ALLOWED_HOSTS_JSON": '{"*":["j.example"]}'},
+        )
+
+
+def test_incremental_provider_queries_and_response_bounds(monkeypatch):
+    import json
+
+    start = datetime(2026, 12, 12, 11, 55, tzinfo=timezone.utc)
+    end = datetime(2026, 12, 12, 12, 6, tzinfo=timezone.utc)
+    window = connectors.PollWindow(start, end)
+    calls = []
+    row = {"id": "42", "fields": {"updated": "2026-12-12T12:00:00+0000"}}
+
+    def jira_get(url, **kwargs):
+        calls.append(kwargs["params"])
+        return _PollResponse([json.dumps({"issues": [row], "isLast": True}).encode()])
+
+    monkeypatch.setattr(connectors.requests, "get", jira_get)
+    jira = connectors.JiraConnector("https://j.example", "e", "t", "project=OPS OR project=IT", track_updates=True)
+    events, cursor = jira.fetch_page(None, None, window=window)
+    assert events[0].event_type == "issue_revision_observed" and cursor is None
+    assert calls[-1]["jql"] == (
+        '(project=OPS OR project=IT) AND updated < "2026/12/12 12:06" '
+        'AND updated >= "2026/12/12 11:55" ORDER BY updated ASC, key ASC'
+    )
+    row["fields"]["updated"] = "2026-12-12T12:06:00+0000"
+    with pytest.raises(ValueError, match="outside the polling window"):
+        jira.fetch_page(None, None, window=window)
+
+    record = {"sys_id": "a" * 32, "number": "INC1", "sys_mod_count": "2", "sys_updated_on": "2026-12-12 12:00:00"}
+    pages = [[record], []]
+
+    def snow_get(url, **kwargs):
+        calls.append(kwargs["params"])
+        return _PollResponse([json.dumps({"result": pages.pop(0)}).encode()])
+
+    monkeypatch.setattr(connectors.requests, "get", snow_get)
+    snow = connectors.ServiceNowConnector("https://s.example", "e", "t", track_updates=True)
+    events, cursor = snow.fetch_page(None, None, window=window)
+    assert events[0].event_type == "incident_revision_observed" and cursor == record["sys_id"]
+    assert snow.fetch_page(None, cursor, window=window) == ([], None)
+    assert calls[-1]["sysparm_query"] == (
+        "sys_updated_on<2026-12-12 12:06:00^sys_updated_on>=2026-12-12 11:55:00^"
+        f"sys_id>{cursor}^ORDERBYsys_id"
+    )
+    assert calls[-1]["sysparm_display_value"] == "false"
+
+
+def test_incremental_poll_persists_window_until_all_pages_ingested(fresh_db, monkeypatch):
+
+    at = datetime(2026, 12, 12, 12, 8, tzinfo=timezone.utc)
+    with db.SessionLocal() as session:
+        record = db.ConnectorRecord(name="Incremental", connector_type="jira", kind="polling", enabled=True,
+                                    config_json='{"incremental_polling":true}')
+        session.add(record)
+        session.commit()
+        record_id = record.id
+    calls = []
+    fail = True
+
+    class Paged:
+        def fetch_page(self, session, cursor, *, window):
+            calls.append((cursor, window))
+            if cursor is None:
+                return [_event(external_id="one"), _event(external_id="two")], "next"
+            return [_event(external_id="three")], None
+
+    real = connectors.ingest_event
+
+    def flaky(session, event):
+        nonlocal fail
+        if event.external_id == "two" and fail:
+            fail = False
+            raise RuntimeError("synthetic failure")
+        return real(session, event)
+
+    def checkpoint():
+        with db.SessionLocal() as session:
+            return connectors._poll_state(session.get(db.ConnectorRecord, record_id))
+
+    monkeypatch.setattr(connectors, "build_connector", lambda *a, **kw: Paged())
+    monkeypatch.setattr(connectors, "ingest_event", flaky)
+    assert connectors.poll_all_connectors(at, only_due=False) == 1
+    assert checkpoint()["window_end"] == "2026-12-12T12:06:00+00:00"
+    assert "watermark" not in checkpoint() and checkpoint()["cursor"] is None
+    assert connectors.poll_all_connectors(at + timedelta(minutes=1), only_due=False) == 1
+    assert checkpoint()["cursor"] == "next"
+    assert connectors.poll_all_connectors(at + timedelta(minutes=2), only_due=False) == 1
+    state = checkpoint()
+    assert state["watermark"] == "2026-12-12T12:06:00+00:00" and "window_end" not in state
+    assert calls[0][1] == calls[1][1] == calls[2][1]
+    assert connectors.poll_all_connectors(at + timedelta(minutes=3), only_due=False) == 0
+    assert calls[-1][1].start == datetime(2026, 12, 12, 12, 1, tzinfo=timezone.utc)
+    assert calls[-1][1].end == datetime(2026, 12, 12, 12, 9, tzinfo=timezone.utc)
