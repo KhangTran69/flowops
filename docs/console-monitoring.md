@@ -244,3 +244,11 @@ batch. It includes deliberate waiting in throughput elapsed time, excludes
 that waiting from individual HTTP latency, and reports pacing separately.
 A 429 or any failed read still fails the benchmark; no rate limit is changed
 or bypassed. Shared traffic or stricter gateway quotas may still cause failure.
+
+## Verified integration evidence — 2026-12-14
+
+- [PR #155, CI 49093163225](https://github.com/KhangTran69/flowops/actions/runs/49093163225) at `93c14c4`, [#156, CI 49093341333](https://github.com/KhangTran69/flowops/actions/runs/49093341333) at `92643f8`, and [#157, CI 49093439571](https://github.com/KhangTran69/flowops/actions/runs/49093439571) at `c559fb7` each passed all 14 jobs. The last coverage job recorded 999 passed, 94 skipped, 88.18% application coverage. These establish offline regression and isolated browser evidence, not protected staging or manual WCAG acceptance.
+- [PR #158, CI 49223482278](https://github.com/KhangTran69/flowops/actions/runs/49223482278) at `7c12fca` passed all 14 jobs (1004 passed, 94 skipped, 88.21%). Generated trigger ticket identifiers now use the same path-safe lookup contract in REST and MCP; tenant denial is retained. MCP exposes read-only redacted connector checkpoints and trigger receipt metadata with the existing global-administrator authorization.
+- The next integration incorporates #159 (pre-migration rejection of local console rehearsals), #160 (admission-budget pacing of the protected staging benchmark), and #161 (real Jira/ServiceNow adapter regression with competing PostgreSQL pollers and durable notification deduplication). Their exact combined revision still requires CI. These changes do not enable a production browser preview, change server rate limits or establish live provider acceptance.
+
+The remaining external release gates and human approval requirements are unchanged. The coverage floor remains 87%; no deployment or merge is authorized by this evidence.
