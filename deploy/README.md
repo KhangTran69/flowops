@@ -154,3 +154,10 @@ PostgreSQL limiter from #92; ensure all replicas use the same value and
 migrate the counter table before serving traffic. Retain a separate ingress
 abuse limit and readiness monitor; API admission failures can also make the
 authenticated metrics scrape unavailable. No public release is approved.
+
+The Fly release preflight validates the same local retirement settings as API
+startup, before acquiring the migration lock. Leave both legacy UI rehearsal
+flags at `0` (or unset), and both command-center development preview flags at
+`false` (or unset). An accidental local-only setting must abort a protected
+release before the database schema changes. These checks do not grant
+production workforce access or authorize a deployment.

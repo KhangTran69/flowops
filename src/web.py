@@ -1,6 +1,7 @@
 """Jinja2 rendering helpers for the server-rendered operator UI."""
 
 import os
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -13,19 +14,20 @@ BASE_DIR = Path(__file__).resolve().parent
 templates = Jinja2Templates(directory=str(BASE_DIR / "templates"))
 
 
-def retirement_console_origin() -> str | None:
+def retirement_console_origin(environ: Mapping[str, str] | None = None) -> str | None:
     """Validate the opt-in, local-only legacy UI retirement rehearsal."""
-    enabled = os.environ.get("FLOWOPS_LEGACY_UI_REHEARSAL", "0")
+    values = environ if environ is not None else os.environ
+    enabled = values.get("FLOWOPS_LEGACY_UI_REHEARSAL", "0")
     if enabled == "0":
         return None
     if enabled != "1":
         raise ValueError("FLOWOPS_LEGACY_UI_REHEARSAL must be 0 or 1")
-    if os.environ.get("FLOWOPS_ENVIRONMENT", "development") != "development" or any(
-        os.environ.get(f"FLOWOPS_{adapter}_ADAPTER", "simulated") != "simulated"
+    if values.get("FLOWOPS_ENVIRONMENT", "development") != "development" or any(
+        values.get(f"FLOWOPS_{adapter}_ADAPTER", "simulated") != "simulated"
         for adapter in ("ACTION", "AI", "AUTOMATION")
     ):
         raise ValueError("Legacy UI rehearsal requires simulated development")
-    origin = os.environ.get("FLOWOPS_LEGACY_UI_CONSOLE_ORIGIN", "http://127.0.0.1:8787")
+    origin = values.get("FLOWOPS_LEGACY_UI_CONSOLE_ORIGIN", "http://127.0.0.1:8787")
     parsed = urlsplit(origin)
     if (
         any(char.isspace() for char in origin)
@@ -42,19 +44,20 @@ def retirement_console_origin() -> str | None:
     return f"{parsed.scheme}://{parsed.netloc}"
 
 
-def workforce_retirement_console_origin() -> str | None:
+def workforce_retirement_console_origin(environ: Mapping[str, str] | None = None) -> str | None:
     """Require an explicitly configured local synthetic workforce console."""
-    enabled = os.environ.get("FLOWOPS_LEGACY_WORKFORCE_UI_REHEARSAL", "0")
+    values = environ if environ is not None else os.environ
+    enabled = values.get("FLOWOPS_LEGACY_WORKFORCE_UI_REHEARSAL", "0")
     if enabled == "0":
         return None
     if enabled != "1":
         raise ValueError("FLOWOPS_LEGACY_WORKFORCE_UI_REHEARSAL must be 0 or 1")
-    origin = retirement_console_origin()
+    origin = retirement_console_origin(values)
     if (
         not origin
-        or os.environ.get("FLOWOPS_COMMAND_CENTER_DEV") != "true"
-        or os.environ.get("FLOWOPS_COMMAND_CENTER_WORKFORCE_DEV") != "true"
-        or os.environ.get("DEV_USER_ROLE") != "admin"
+        or values.get("FLOWOPS_COMMAND_CENTER_DEV") != "true"
+        or values.get("FLOWOPS_COMMAND_CENTER_WORKFORCE_DEV") != "true"
+        or values.get("DEV_USER_ROLE") != "admin"
     ):
         raise ValueError("Workforce rehearsal requires the local administrator preview")
     return origin

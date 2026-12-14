@@ -34,6 +34,12 @@ def test_release_configuration(release_env):
     [
         ("FLOWOPS_ENVIRONMENT", "development"),
         ("FLOWOPS_RUN_MIGRATIONS", "true"),
+        ("FLOWOPS_LEGACY_UI_REHEARSAL", "1"),
+        ("FLOWOPS_LEGACY_UI_REHEARSAL", "unexpected"),
+        ("FLOWOPS_LEGACY_WORKFORCE_UI_REHEARSAL", "1"),
+        ("FLOWOPS_LEGACY_WORKFORCE_UI_REHEARSAL", "unexpected"),
+        ("FLOWOPS_COMMAND_CENTER_DEV", "true"),
+        ("FLOWOPS_COMMAND_CENTER_WORKFORCE_DEV", "true"),
         ("FLOWOPS_RATE_LIMIT_PER_MINUTE", "0"),
         ("FLOWOPS_RATE_LIMIT_PER_MINUTE", "-1"),
         ("FLOWOPS_RATE_LIMIT_PER_MINUTE", "100001"),
@@ -102,3 +108,16 @@ def test_release_lock_prevents_concurrent_migration(monkeypatch, acquired):
             release_preflight.migrate_once("unused")
         run.assert_not_called()
     engine.dispose.assert_called_once()
+
+
+def test_local_rehearsal_flags_prevent_migration_before_database_access(monkeypatch, release_env):
+    for key, value in release_env.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setenv("FLOWOPS_LEGACY_WORKFORCE_UI_REHEARSAL", "1")
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Protected migration began with a local-only rehearsal enabled")
+
+    monkeypatch.setattr(release_preflight, "migrate_once", unexpected)
+    with pytest.raises(ValueError):
+        release_preflight.main()
