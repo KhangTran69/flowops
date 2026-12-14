@@ -59,7 +59,7 @@ from sqlalchemy import or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from src import db, expressions, scheduler
+from src import db, expressions, outbox, scheduler
 from src.deps import _new_run_id
 from src.schemas import OnboardingRequestIn
 
@@ -964,15 +964,10 @@ def _fire_notify(
         "tenant": event.tenant_key,
         "payload": event.payload,
     }
-    session.add(
-        db.NotificationOutboxRecord(
-            url=url,
-            payload_json=json.dumps(payload, separators=(",", ":")),
-            ticket_id=None,
-            status="pending",
-            attempts=0,
-            last_error=None,
-        )
+    outbox.enqueue_delivery(
+        session,
+        url=url,
+        payload_json=json.dumps(payload, separators=(",", ":")),
     )
     db.log_execution(
         session,

@@ -69,8 +69,9 @@ the PR body.
 
 - Outbound webhook delivery is at-least-once and outside the reservation
   transaction; receivers deduplicate by ticket ID / event key.
-- PostgreSQL workflow job availability, ownership deadlines and transitions use
-  the database clock. SQLite and other lease families still use host clocks;
+- PostgreSQL workflow jobs and notification outbox availability, ownership
+  deadlines and transitions use the database clock, as does the expired outbox
+  lease metric. SQLite and other lease families still use host clocks;
   keep hosts synchronized. Ownership-token fencing remains required and external
   effects remain at-least-once. Database clock adjustments are not eliminated.
 - The rate limiter is in-process and not multi-process safe.
