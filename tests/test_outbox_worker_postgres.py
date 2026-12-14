@@ -4,8 +4,9 @@ import os
 from datetime import datetime, timedelta, timezone
 
 import pytest
+from sqlalchemy import func, select
 
-from src import db, outbox, outbox_worker
+from src import api, db, outbox, outbox_worker
 from src.notify import DeliveryResult
 
 POSTGRES_URL = os.environ.get("FLOWOPS_TEST_POSTGRES_URL")
@@ -198,3 +199,77 @@ def test_corrupt_notification_does_not_block_following_delivery(database, monkey
     delivered = outbox_worker.run_once()
     assert delivered is not None and delivered.id == good_id and delivered.status == "delivered"
     assert deliveries == [{"event": "ticket.created"}]
+
+
+@pytest.mark.parametrize("skew_hours", [-6, 6])
+def test_postgres_notification_lease_and_retry_ignore_host_clock(database, monkeypatch, skew_hours):
+    monkeypatch.setenv("FLOWOPS_NOTIFICATION_MAX_ATTEMPTS", "2")
+    with db.SessionLocal() as owner, db.SessionLocal() as other:
+        actual = owner.execute(select(func.clock_timestamp())).scalar_one()
+        monkeypatch.setattr(db, "utcnow", lambda: actual + timedelta(hours=skew_hours))
+        row = outbox.enqueue_delivery(owner, url="https://hooks.example/synthetic",
+                                      payload_json='{"event":"ticket.created"}')
+        owner.flush()
+        notification_id = row.id
+        assert actual <= row.next_attempt_at <= owner.execute(select(func.clock_timestamp())).scalar_one()
+        owner.commit()
+
+        before = owner.execute(select(func.clock_timestamp())).scalar_one()
+        first = outbox.claim_delivery(owner, "first", lease_seconds=60)
+        assert first is not None and first.id == notification_id and first.attempts == 1
+        token = first.lease_owner_token
+        assert token is not None
+        assert first.lease_expires_at >= before + timedelta(seconds=60)
+        assert outbox.claim_delivery(other, "competing", manual=True) is None
+        assert "flowops_notification_expired_leases 0\n" in api.metrics_endpoint(session=other).body.decode()
+        other.commit()
+
+        assert outbox.finalize_delivery(
+            owner, notification_id, token, success=False, attempt_delta=1,
+            error="retry", max_attempts=2, delay_seconds=60,
+        ) == "pending"
+        owner.commit()
+        owner.expire_all()
+        current = owner.get(db.NotificationOutboxRecord, notification_id)
+        at = owner.execute(select(func.clock_timestamp())).scalar_one()
+        assert at < current.next_attempt_at <= at + timedelta(seconds=60)
+        assert outbox.claim_delivery(other, "early") is None
+        current.next_attempt_at = at - timedelta(seconds=1)
+        owner.commit()
+
+        replacement = outbox.claim_delivery(other, "replacement", lease_seconds=60)
+        assert replacement is not None and replacement.attempts == 2
+        replacement_token = replacement.lease_owner_token
+        assert replacement_token is not None and replacement_token != token
+        replacement.lease_expires_at = other.execute(select(func.clock_timestamp())).scalar_one() - timedelta(seconds=1)
+        other.commit()
+        assert "flowops_notification_expired_leases 1\n" in api.metrics_endpoint(session=owner).body.decode()
+        owner.commit()
+        assert outbox.finalize_delivery(
+            other, notification_id, replacement_token, success=True, attempt_delta=1,
+            error=None, max_attempts=2,
+        ) is None
+        other.commit()
+
+        assert outbox.claim_delivery(owner, "reaper") is None
+        owner.expire_all()
+        exhausted = owner.get(db.NotificationOutboxRecord, notification_id)
+        assert exhausted.status == "failed" and exhausted.attempts == 2
+        assert exhausted.lease_owner_token is None
+        assert "flowops_notification_expired_leases 0\n" in api.metrics_endpoint(session=owner).body.decode()
+
+
+def test_postgres_notification_can_finalize_with_fast_host_clock(database, monkeypatch):
+    notification_id = _insert()
+    with db.SessionLocal() as session:
+        row = outbox.claim_delivery(session, lease_seconds=60)
+        assert row is not None and row.id == notification_id and row.lease_owner_token is not None
+        actual = session.execute(select(func.clock_timestamp())).scalar_one()
+        monkeypatch.setattr(db, "utcnow", lambda: actual + timedelta(hours=6))
+        assert outbox.finalize_delivery(
+            session, notification_id, row.lease_owner_token, success=True,
+            attempt_delta=1, error=None, max_attempts=5,
+        ) == "delivered"
+        session.commit()
+        session.expire_all()
+        assert session.get(db.NotificationOutboxRecord, notification_id).status == "delivered"

@@ -738,3 +738,34 @@ def test_worker_preflight_cannot_overwrite_reclaimed_event(workforce_client):
         row = session.get(db.WorkforceAutomationEventRecord, original[0])
         assert row.delivery_status == "PENDING" and row.lease_token == replacement[3]
         assert row.attempts == 2
+
+def test_simulated_recovery_preserves_live_boundary_and_role_checks(workforce_client, monkeypatch):
+    client, set_actor = workforce_client
+    _employee_record, _request_id = _approved_request(client, set_actor)
+    with db.SessionLocal() as session:
+        event = session.execute(select(db.WorkforceAutomationEventRecord)).scalar_one()
+        event.delivery_status = "FAILED"
+        event.attempts = 5
+        event.last_error = "Synthetic failure"
+        event_id = event.event_id
+        session.commit()
+    path = f"/workforce/automation/events/{event_id}/retry-simulated"
+    monkeypatch.setenv("FLOWOPS_AUTOMATION_ADAPTER", "n8n")
+    assert client.post(path).status_code == 404
+    monkeypatch.setenv("FLOWOPS_AUTOMATION_ADAPTER", "simulated")
+    set_actor(Actor("manager-1", ("MANAGER",), source="session"))
+    assert client.post(path).status_code == 403
+    set_actor(Actor("other-it", ("IT_ADMIN",), source="session", tenant_key="tenant-b"))
+    assert client.post(path).status_code == 404
+    set_actor(Actor("it-demo", ("IT_ADMIN",), source="session"))
+    monkeypatch.setenv("FLOWOPS_ENVIRONMENT", "production")
+    assert client.post(path).status_code == 403
+    monkeypatch.setenv("FLOWOPS_ENVIRONMENT", "development")
+    response = client.post(path)
+    assert response.status_code == 200, response.text
+    assert response.json() == {"event_id": event_id, "delivery_status": "PENDING"}
+    assert client.post(path).status_code == 409
+    with db.SessionLocal() as session:
+        event = session.execute(select(db.WorkforceAutomationEventRecord)).scalar_one()
+        assert event.attempts == 0 and event.last_error is None
+        assert event.workflow_status == "WAITING"

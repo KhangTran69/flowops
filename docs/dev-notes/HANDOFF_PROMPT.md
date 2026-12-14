@@ -69,8 +69,14 @@ the PR body.
 
 - Outbound webhook delivery is at-least-once and outside the reservation
   transaction; receivers deduplicate by ticket ID / event key.
-- Leases use wall-clock time; keep host clocks synchronized (fencing keeps
-  takeover safe regardless).
+- PostgreSQL workflow jobs, notification and workforce deliveries, scheduler
+  run leases, scheduled triggers, connector poll intervals, SLA timers and
+  idempotency reservations use database time for their applicable ownership or
+  scheduling deadlines. SQLite retains the development host clock. Keep hosts
+  synchronized for identity, audit and external provider timestamps. Existing
+  timestamps written by skewed hosts are not automatically repaired. Fencing
+  remains required; external effects remain at-least-once, and database clock
+  adjustments are not eliminated.
 - The rate limiter is in-process and not multi-process safe.
 - External side effects execute at-least-once; adapters should use the stable
   per-item idempotency key where the provider supports it.

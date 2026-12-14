@@ -30,6 +30,7 @@ from src import (
     db,
     idempotency,
     jobs,
+    lease_clock,
     metrics,
     scheduler,
     ui_session,
@@ -314,15 +315,47 @@ def metrics_endpoint(
         lines.append(
             f'flowops_notification_outbox{{status="{state}"}} {outbox_counts.get(state, 0)}'
         )
+    at = lease_clock.sample(session)
     expired_deliveries = session.scalar(select(func.count()).select_from(db.NotificationOutboxRecord).where(
         db.NotificationOutboxRecord.status == "pending",
         db.NotificationOutboxRecord.lease_owner_token.is_not(None),
-        db.NotificationOutboxRecord.lease_expires_at <= db.utcnow(),
+        db.NotificationOutboxRecord.lease_expires_at <= at,
     )) or 0
     lines.extend([
         "# HELP flowops_notification_expired_leases Pending deliveries with expired ownership",
         "# TYPE flowops_notification_expired_leases gauge",
         f"flowops_notification_expired_leases {expired_deliveries}",
+    ])
+    # Database-wide gauges use the same clock as claims and recovery. Fixed
+    # labels avoid leaking tenant, resource or provider identifiers.
+    job = db.WorkflowJobRecord
+    run = db.WorkflowRunRecord
+    workforce_event = db.WorkforceAutomationEventRecord
+    timer = db.WorkflowTimerRecord
+    expired_jobs, expired_runs, expired_workforce, overdue_timers = session.execute(select(
+        select(func.count()).select_from(job).where(
+            job.status == "running", job.lease_owner_token.is_not(None), job.lease_expires_at <= at,
+        ).scalar_subquery(),
+        select(func.count()).select_from(run).where(
+            run.status == "running", run.lease_owner_token.is_not(None), run.lease_expires_at <= at,
+        ).scalar_subquery(),
+        select(func.count()).select_from(workforce_event).where(
+            workforce_event.delivery_status == "PENDING", workforce_event.lease_token.is_not(None),
+            workforce_event.lease_until <= at,
+        ).scalar_subquery(),
+        select(func.count()).select_from(timer).where(
+            timer.status == "pending", timer.due_at <= at,
+        ).scalar_subquery(),
+    )).one()
+    lines.extend([
+        "# HELP flowops_expired_work_leases Active work with expired ownership by kind",
+        "# TYPE flowops_expired_work_leases gauge",
+        f'flowops_expired_work_leases{{kind="workflow_job"}} {expired_jobs}',
+        f'flowops_expired_work_leases{{kind="scheduler_run"}} {expired_runs}',
+        f'flowops_expired_work_leases{{kind="workforce_delivery"}} {expired_workforce}',
+        "# HELP flowops_overdue_sla_timers Pending SLA timers past their deadline",
+        "# TYPE flowops_overdue_sla_timers gauge",
+        f"flowops_overdue_sla_timers {overdue_timers}",
     ])
     triage_counts, apply_counts, provider_errors = metrics.snapshot_ai()
     lines.extend(

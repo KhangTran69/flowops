@@ -17,7 +17,7 @@ from pydantic import BaseModel
 from sqlalchemy import and_, select, update
 from sqlalchemy.orm import Session
 
-from src import db, outbox
+from src import db, lease_clock, outbox
 from src.auth import Actor
 from src.deps import _admin_actor, _new_run_id, _operator_actor, _scope_execution_log_query, _scope_ticket_or_request_keyed_query
 from src.notify import DeliveryResult, deliver_webhook
@@ -233,7 +233,7 @@ def requeue_failed_notification(
         )
 
     table = db.NotificationOutboxRecord.__table__
-    now = db.utcnow()
+    now = lease_clock.sample(session)
     result = session.execute(
         update(table)
         .where(
