@@ -177,3 +177,5 @@ export type WorkforceEvent = { event_id: string; event_type: string; request_id:
 export type WorkforceRetryReceipt = { event_id: string; delivery_status: 'PENDING' }
 export type WorkforceReminder = { event_id: string; task_id: number; outcome: string; detail: string | null; created_at: string }
 export type WorkforceAudit = { id: number; actor_subject: string; action: string; entity_type: string; entity_id: string; detail: string | null; created_at: string }
+
+export type ConnectorStatus = { id: number; name: string; connector_type: string; kind: string; tenant_key: string | null; enabled: boolean; incremental: boolean; failures: number; last_batch: number; last_polled_at: string | null; watermark: string | null; window_end: string | null; continuation_pending: boolean; checkpoint_valid: boolean }

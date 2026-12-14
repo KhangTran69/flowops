@@ -60,3 +60,12 @@ test('simulated workforce recovery receipt is validated', () => {
   assert(!schema.safeParse({event_id:'test',delivery_status:'DELIVERED'}).success)
   assert(!schema.safeParse({delivery_status:'PENDING'}).success)
 })
+
+test('connector checkpoint contract rejects secrets and malformed counts', () => {
+  const row = {id:1,name:'Synthetic',connector_type:'jira',kind:'polling',tenant_key:null,enabled:false,incremental:true,failures:1,last_batch:0,last_polled_at:null,watermark:null,window_end:null,continuation_pending:true,checkpoint_valid:true}
+  const list = responseSchema('GET','/connectors/status')
+  assert(list.safeParse([row]).success)
+  assert(!list.safeParse([{...row, cursor:'private-token'}]).success)
+  assert(!list.safeParse([{...row, failures:-1}]).success)
+  assert(responseSchema('POST','/connectors/1/recover-window').safeParse(row).success)
+})
