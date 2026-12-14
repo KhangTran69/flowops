@@ -233,3 +233,14 @@ redirects, reports no subject or row bodies, and exits nonzero for failed
 reads or a provisional latency budget miss. The deployed revision and database
 engine are operator declarations; verify them separately. Queue, migration,
 manual accessibility and production threshold acceptance remain distinct.
+
+The protected read workload has 363 requests including preflight. Use a
+separate benchmark operator credential and set
+`FLOWOPS_STAGING_BENCHMARK_REQUESTS_PER_MINUTE` to a reviewed budget no higher
+than its effective staging admission limit (default 100, below the shipped
+120/minute candidate). The runner budgets batches over a conservative
+61-second rolling window and preserves the requested concurrency within each
+batch. It includes deliberate waiting in throughput elapsed time, excludes
+that waiting from individual HTTP latency, and reports pacing separately.
+A 429 or any failed read still fails the benchmark; no rate limit is changed
+or bypassed. Shared traffic or stricter gateway quotas may still cause failure.
