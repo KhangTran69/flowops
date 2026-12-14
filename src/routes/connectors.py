@@ -309,6 +309,36 @@ def restart_connector_scan(
     return _connector_out(record)
 
 
+@router.post("/connectors/{connector_id}/restart-window", response_model=ConnectorOut)
+def restart_connector_window(
+    connector_id: int,
+    actor: Actor = Depends(_admin_actor),
+    session: Session = Depends(db.get_session),
+) -> ConnectorOut:
+    """Discard an unusable page token without discarding a completed watermark."""
+    record = _locked_connector(session, connector_id, actor)
+    config = json.loads(record.config_json or "{}")
+    if record.kind != "polling" or record.enabled or config.get("incremental_polling") is not True:
+        raise HTTPException(409, "Disable an incremental polling connector before restarting its window.")
+    state = connector_lib._poll_state(record)
+    if state.get("window_end") is None:
+        raise HTTPException(409, "No incomplete incremental window to restart.")
+    # Do not allow a token from an old configuration to be revived.
+    import hashlib
+    if state.get("config_digest") != hashlib.sha256((record.config_json or "{}").encode()).hexdigest():
+        raise HTTPException(409, "Checkpoint configuration mismatch; review the full scan restart.")
+    state.update(cursor=None, failures=0, last_batch=0)
+    record.cursor_json = json.dumps(state)
+    record.last_polled_at = None
+    db.log_execution(
+        session, run_id=str(record.id), action="connector.window_restarted",
+        status="success", actor_subject=actor.subject,
+        detail=f"id={record.id} type={record.connector_type}",
+    )
+    session.flush()
+    return _connector_out(record)
+
+
 @router.delete("/connectors/{connector_id}")
 def delete_connector(
     connector_id: int,

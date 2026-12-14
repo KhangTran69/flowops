@@ -21,7 +21,7 @@ from pydantic import (
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from src import db, definitions, jobs, triggers, web
+from src import db, definitions, jobs, lease_clock, triggers, web
 from src.auth import Actor
 from src.deps import _global_admin_actor, _new_run_id
 
@@ -424,30 +424,22 @@ def trigger_webhook(
     if x_flowops_event_id is not None and x_flowops_event_id != event_id:
         raise HTTPException(status_code=422, detail="Event ID header must match the signed body.")
 
-    # Check for replay
-    existing = session.execute(
-        select(db.TriggerDeliveryRecord).where(
-            db.TriggerDeliveryRecord.trigger_key == trigger_key,
-            db.TriggerDeliveryRecord.event_id == event_id,
-        )
-    ).scalar_one_or_none()
-
-    if existing:
-        return {
-            "status": "replayed",
-            "delivery_id": existing.id,
-            "delivery_status": existing.status,
-            "request_id": existing.request_id,
-        }
-
-    # Record delivery
-    delivery = triggers.record_delivery(
+    # Reserve and enqueue in one transaction. Only the insert winner owns
+    # the right to enqueue; a concurrent replay sees the original receipt.
+    delivery, created = triggers.claim_delivery(
         session,
         trigger_key=trigger.key,
         event_id=event_id,
         payload=payload,
         status="queued",
     )
+    if not created:
+        return {
+            "status": "replayed",
+            "delivery_id": delivery.id,
+            "delivery_status": delivery.status,
+            "request_id": delivery.request_id,
+        }
 
     # Enqueue job for processing
     jobs.enqueue_job(
@@ -561,6 +553,7 @@ def create_trigger(
     except triggers.MappingError as error:
         raise HTTPException(status_code=422, detail=f"Invalid mapping: {error}") from error
 
+    at = lease_clock.sample(session)
     trigger = db.TriggerRecord(
         key=payload.key,
         name=payload.name,
@@ -573,8 +566,8 @@ def create_trigger(
         interval_seconds=payload.interval_seconds,
         daily_at_utc=payload.daily_at_utc,
         active=True,
-        created_at=db.utcnow(),
-        updated_at=db.utcnow(),
+        created_at=at,
+        updated_at=at,
     )
     session.add(trigger)
     session.flush()
@@ -654,7 +647,7 @@ def update_trigger(
         except triggers.MappingError as error:
             raise HTTPException(status_code=422, detail=f"Invalid mapping: {error}") from error
         trigger.mapping_json = json.dumps(payload.mapping_json, separators=(",", ":"))
-    trigger.updated_at = db.utcnow()
+    trigger.updated_at = lease_clock.sample(session)
     session.flush()
     db.log_execution(
         session,

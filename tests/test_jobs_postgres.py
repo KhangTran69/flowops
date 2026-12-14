@@ -5,6 +5,7 @@ from datetime import timedelta
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import func, select
 
 from src import api, db, jobs
 
@@ -238,3 +239,73 @@ def test_exhausted_corrupt_job_is_reaped_without_rollback_loop(client, raw):
     assert worker.run_once() is None
     with db.SessionLocal() as session:
         assert session.query(db.ExecutionLogRecord).filter_by(action="workflow.job.exhausted").count() == 1
+
+
+def _database_now(session):
+    return session.execute(select(func.clock_timestamp())).scalar_one()
+
+
+@pytest.mark.parametrize("skew_hours", [-6, 6])
+def test_postgres_job_lease_ignores_worker_clock_skew(client, monkeypatch, skew_hours):
+    with db.SessionLocal() as session, db.SessionLocal() as other:
+        actual = _database_now(session)
+        monkeypatch.setattr(db, "utcnow", lambda: actual + timedelta(hours=skew_hours))
+        job = jobs.enqueue_job(session, job_type=jobs.JOB_TRIGGER_EXECUTE, payload={}, max_attempts=2)
+        job_id = job.id
+        assert actual <= job.available_at <= _database_now(session)
+        session.commit()
+
+        before = _database_now(session)
+        first = jobs.claim_job(session, "first", lease_seconds=60)
+        assert first is not None and first.id == job_id
+        token = first.lease_owner_token
+        assert token is not None
+        assert before + timedelta(seconds=60) <= first.lease_expires_at <= _database_now(session) + timedelta(seconds=60)
+
+        # A fast host must not steal a live lease, and a slow host must not
+        # prevent its owner from renewing or scheduling the next attempt.
+        assert jobs.claim_job(other, "competing") is None
+        assert jobs.heartbeat_job(session, job_id, token, lease_seconds=60)
+        assert jobs.fail_job(session, job_id, token, "retry", delay_seconds=60) == "retry_scheduled"
+        session.commit()
+        session.expire_all()
+        current = session.get(db.WorkflowJobRecord, job_id)
+        assert _database_now(session) < current.available_at <= _database_now(session) + timedelta(seconds=60)
+        assert jobs.claim_job(other, "early-retry") is None
+
+        current.available_at = _database_now(session) - timedelta(seconds=1)
+        session.commit()
+        replacement = jobs.claim_job(other, "replacement", lease_seconds=60)
+        assert replacement is not None and replacement.id == job_id and replacement.attempts == 2
+        replacement_token = replacement.lease_owner_token
+        assert replacement_token is not None and replacement_token != token
+
+        assert 'flowops_expired_work_leases{kind="workflow_job"} 0\n' in client.get("/metrics").text
+        replacement.lease_expires_at = _database_now(other) - timedelta(seconds=1)
+        other.commit()
+        assert 'flowops_expired_work_leases{kind="workflow_job"} 1\n' in client.get("/metrics").text
+        assert not jobs.heartbeat_job(other, job_id, replacement_token)
+        assert not jobs.complete_job(other, job_id, replacement_token)
+        assert jobs.fail_job(other, job_id, replacement_token, "late") is None
+        other.commit()
+        exhausted = jobs.reap_exhausted_job(session)
+        assert exhausted is not None and exhausted.id == job_id
+        assert exhausted.status == "failed" and exhausted.attempts == 2
+        session.commit()
+        assert 'flowops_expired_work_leases{kind="workflow_job"} 0\n' in client.get("/metrics").text
+
+
+def test_postgres_job_can_complete_with_fast_worker_clock(client, monkeypatch):
+    with db.SessionLocal() as session:
+        row = jobs.enqueue_job(session, job_type=jobs.JOB_TRIGGER_EXECUTE, payload={})
+        session.commit()
+        claimed = jobs.claim_job(session, "worker", lease_seconds=60)
+        assert claimed is not None and claimed.lease_owner_token is not None
+        actual = _database_now(session)
+        monkeypatch.setattr(db, "utcnow", lambda: actual + timedelta(hours=6))
+        assert jobs.complete_job(session, row.id, claimed.lease_owner_token)
+        session.commit()
+        session.expire_all()
+        current = session.get(db.WorkflowJobRecord, row.id)
+        assert current.status == "succeeded"
+        assert actual <= current.completed_at <= _database_now(session)

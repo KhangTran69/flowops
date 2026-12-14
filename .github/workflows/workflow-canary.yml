@@ -1,0 +1,47 @@
+name: Synthetic workflow canary
+
+on:
+  schedule:
+    - cron: '17 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: flowops-synthetic-canary
+  cancel-in-progress: false
+
+jobs:
+  isolated-workflow:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      FLOWOPS_ENVIRONMENT: development
+      FLOWOPS_AUTH_REQUIRED: 'false'
+      FLOWOPS_UI_AUTH_REQUIRED: 'false'
+      FLOWOPS_ACTION_ADAPTER: simulated
+      FLOWOPS_AI_ADAPTER: simulated
+      FLOWOPS_AUTOMATION_ADAPTER: simulated
+      FLOWOPS_NOTIFICATION_WEBHOOK_URL: http://webhook-sink:8080/webhook
+      FLOWOPS_ACTION_FAILURE_WEBHOOK_URL: http://webhook-sink:8080/webhook
+      FLOWOPS_BIND_ADDRESS: 127.0.0.1
+    steps:
+      - uses: actions/checkout@v7
+      - name: Start isolated API, PostgreSQL and worker services
+        run: docker compose up --build --detach --wait --wait-timeout 120 app worker scheduler webhook-sink
+      - name: Run and reconcile one synthetic workflow
+        run: docker compose exec -T -e FLOWOPS_DISPOSABLE_CANARY=1 app python -m scripts.workflow_canary > workflow-canary.json
+      - name: Upload synthetic workflow evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: workflow-canary
+          path: workflow-canary.json
+          if-no-files-found: error
+      - name: Collect isolated stack logs
+        if: failure()
+        run: docker compose logs
+      - name: Remove isolated stack
+        if: always()
+        run: docker compose down --volumes

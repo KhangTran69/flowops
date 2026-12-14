@@ -18,25 +18,80 @@
         "notify-service-delivery"
       ],
       "idempotency": "rewst-hr-{{ request_id }}",
-      "requiredInputs": ["request_id", "employee_email", "department", "tenant_key"],
+      "requiredInputs": [
+        "request_id",
+        "employee_email",
+        "department",
+        "tenant_key"
+      ],
       "failurePolicy": {
-        "retryStatusCodes": [408, 429, 500, 502, 503, 504],
+        "retryStatusCodes": [
+          408,
+          429,
+          500,
+          502,
+          503,
+          504
+        ],
         "deadLetterPermanentFailures": true,
-        "capture": ["rewst_job_id", "flowops_correlation_id", "tenant_key"]
+        "capture": [
+          "rewst_job_id",
+          "flowops_correlation_id",
+          "tenant_key"
+        ]
       }
     },
     {
       "name": "Tenant Drift and Failed Jobs Digest",
       "trigger": "schedule: weekdays 06:00",
-      "subworkflows": ["tenant-drift-check", "failed-job-report", "notify-on-call"],
+      "subworkflows": [
+        "tenant-drift-check",
+        "failed-job-report",
+        "notify-on-call"
+      ],
       "failurePolicy": {
-        "retryStatusCodes": [408, 429, 500, 502, 503, 504],
+        "retryStatusCodes": [
+          408,
+          429,
+          500,
+          502,
+          503,
+          504
+        ],
         "notifyOnFailure": true
+      }
+    },
+    {
+      "name": "Signed HR Trigger - FlowOps",
+      "trigger": "authenticated webhook",
+      "definition": "signed-hr-trigger.json",
+      "subworkflows": [
+        "validate-event",
+        "submit-signed-trigger",
+        "classify-receipt"
+      ],
+      "failurePolicy": {
+        "retryStatusCodes": [
+          408,
+          429,
+          500,
+          502,
+          503,
+          504
+        ],
+        "preserveEventId": true,
+        "operatorReconciliationRequired": true
       }
     }
   ],
   "credentials": {
     "policy": "Use Rewst credential objects. Never put secret values in workflow variables, logs, tickets, or this repository.",
-    "references": ["flowops_api", "microsoft_graph", "exchange_online", "connectwise_manage", "teams"]
+    "references": [
+      "flowops_api",
+      "microsoft_graph",
+      "exchange_online",
+      "connectwise_manage",
+      "teams"
+    ]
   }
 }

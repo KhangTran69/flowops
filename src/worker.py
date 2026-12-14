@@ -24,7 +24,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
-from src import db, definitions, jobs, payloads, scheduler, triggers, workflow
+from src import db, definitions, jobs, lease_clock, payloads, scheduler, triggers, workflow
 from src.actions import (
     ActionAdapter,
     ActionResult,
@@ -316,13 +316,19 @@ def _complete_trigger_job(
     payload: dict[str, Any],
 ) -> dict[str, Any]:
     """Execute a trigger delivery and create the target resource."""
-    delivery_id = payload.get("delivery_id")
-    trigger_key = payload.get("trigger_key")
-    event_payload = payload.get("event_payload", {})
-
-    delivery = session.get(db.TriggerDeliveryRecord, delivery_id)
+    delivery = jobs.trigger_receipt(session, job)
     if delivery is None:
-        raise _PermanentJobError("Trigger delivery not found.")
+        raise _PermanentJobError("Trigger delivery not found or does not match job.")
+    trigger_key = delivery.trigger_key
+    if delivery.status == "skipped":
+        raise _PermanentJobError("Trigger delivery was cancelled.")
+    # A historical duplicate job or an operator retry must not repeat a
+    # committed target creation. The receipt lock serializes distinct jobs.
+    if delivery.status == "succeeded":
+        return {"request_id": delivery.request_id}
+    event_payload = payloads.decode_object(delivery.payload_json)
+    if event_payload is None:
+        raise _PermanentJobError("Invalid stored trigger delivery payload.")
     trigger = session.get(db.TriggerRecord, trigger_key)
     if trigger is None or not trigger.active:
         raise _PermanentJobError("Trigger not found.")
@@ -421,7 +427,8 @@ def _complete_trigger_job(
     else:
         raise _PermanentJobError(f"Unsupported target type: {trigger.target_type}")
 
-    # Update delivery
+    # Update delivery and clear the error from an earlier failed attempt.
+    delivery.error = None
     triggers.update_delivery(
         session,
         delivery,
@@ -466,7 +473,27 @@ def _execute_job(
         return status or "fenced"
     if job.job_type == JOB_TRIGGER_EXECUTE:
         try:
-            _complete_trigger_job(session, job, payload)
+            # This branch performs database-only effects. Hold the job row
+            # before the receipt, matching the exhausted-job reaper order.
+            # Recheck ownership after waiting, then retain the final fence.
+            owned = session.execute(
+                select(db.WorkflowJobRecord).where(
+                    db.WorkflowJobRecord.id == job_id,
+                    db.WorkflowJobRecord.status == "running",
+                    db.WorkflowJobRecord.lease_owner_token == owner_token,
+                ).with_for_update().execution_options(populate_existing=True)
+            ).scalar_one_or_none()
+            at = lease_clock.sample(session)
+            if owned is None or owned.lease_expires_at is None or not owner_token:
+                session.rollback()
+                return "fenced"
+            expires = owned.lease_expires_at
+            if expires.tzinfo is None:
+                expires = expires.replace(tzinfo=at.tzinfo)
+            if expires <= at:
+                session.rollback()
+                return "fenced"
+            _complete_trigger_job(session, owned, payload)
             if not jobs.complete_job(
                 session,
                 job_id,
@@ -579,11 +606,6 @@ def run_once(
             if payload is not None and exhausted.job_type == JOB_ONBOARDING_ITEM:
                 _cascade_terminal_failure(session, payload)
                 scheduler.advance_from_job(session, exhausted, success=False, error=jobs.EXHAUSTED_LEASE_ERROR)
-            elif payload is not None and exhausted.job_type == JOB_TRIGGER_EXECUTE:
-                delivery_id = payloads.record_id(payload.get("delivery_id"))
-                delivery = session.get(db.TriggerDeliveryRecord, delivery_id) if delivery_id is not None else None
-                if delivery is not None and delivery.status in {"received", "queued"}:
-                    triggers.update_delivery(session, delivery, status="failed", error=jobs.EXHAUSTED_LEASE_ERROR)
             db.log_execution(session, run_id=_new_run_id(), action="workflow.job.exhausted",
                              status="failure", duration_ms=0, detail=f"job #{exhausted.id}; reconciliation required",
                              actor_subject="workflow-worker")

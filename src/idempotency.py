@@ -31,12 +31,12 @@ from typing import Any
 from fastapi import Header, HTTPException, Response
 from fastapi import status as http_status
 from pydantic import BaseModel
-from sqlalchemy import and_, delete, or_, update
+from sqlalchemy import and_, delete, func, or_, update
 from sqlalchemy.dialects.postgresql import insert as postgres_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
 
-from src import db, logging_config
+from src import db, lease_clock, logging_config
 from src.deps import _new_run_id
 
 # Recovery lease for in-flight idempotency reservations (README: abandoned
@@ -125,7 +125,10 @@ def claim_key(
     loses the ability to finalize or remove the reservation.
     """
     table = db.IdempotencyRecord.__table__
-    now = db.utcnow()
+    dialect = session.get_bind().dialect.name
+    # PostgreSQL evaluates the conflict update and its deadline in the database,
+    # including after waiting on a competing insert or update of this key.
+    now = func.clock_timestamp() if dialect == "postgresql" else lease_clock.sample(session)
     stale_before = now - PROCESSING_TIMEOUT
     owner_token = uuid.uuid4().hex
     values = {
@@ -159,7 +162,6 @@ def claim_key(
         "resource_type": resource_type,
         "created_at": now,
     }
-    dialect = session.get_bind().dialect.name
     if dialect == "sqlite":
         statement = sqlite_insert(table).values(**values).on_conflict_do_update(
             index_elements=[table.c.key],
@@ -256,11 +258,11 @@ def release_key(session: Session, key: str, owner_token: str) -> bool:
     return released
 
 
-def _reservation_is_stale(created_at: datetime) -> bool:
+def _reservation_is_stale(created_at: datetime, *, now: datetime | None = None) -> bool:
     """Return whether a processing reservation has exceeded its recovery lease."""
     if created_at.tzinfo is None:
         created_at = created_at.replace(tzinfo=timezone.utc)
-    return created_at < db.utcnow() - PROCESSING_TIMEOUT
+    return created_at < (now or db.utcnow()) - PROCESSING_TIMEOUT
 
 
 def sweep_expired(session: Session) -> int:
@@ -272,7 +274,7 @@ def sweep_expired(session: Session) -> int:
     reclaim them safely). Returns the number of rows deleted.
     """
     table = db.IdempotencyRecord.__table__
-    cutoff = db.utcnow() - COMPLETED_RETENTION
+    cutoff = lease_clock.sample(session) - COMPLETED_RETENTION
     result = session.execute(
         delete(table).where(table.c.created_at < cutoff)
     )
@@ -349,7 +351,7 @@ def reserve_key(
                     status_code=409,
                     detail="Idempotency-Key was already used with a different request.",
                 )
-            if not _reservation_is_stale(stored.created_at):
+            if not _reservation_is_stale(stored.created_at, now=lease_clock.sample(session)):
                 raise HTTPException(
                     status_code=409,
                     detail="A request with this Idempotency-Key is still processing.",

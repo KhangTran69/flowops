@@ -47,6 +47,21 @@ def _seed_notification_rows():
         connection.close()
 
 
+def _seed_workforce_failed_delivery(request_id):
+    """Plant a failed synthetic event in the disposable browser database."""
+    import sqlite3
+
+    url = os.environ["FLOWOPS_DATABASE_URL"]
+    assert url.startswith("sqlite:///")
+    with sqlite3.connect(url.removeprefix("sqlite:///"), timeout=10) as connection:
+        result = connection.execute(
+            "UPDATE workforce_automation_events SET delivery_status='FAILED', attempts=5, "
+            "last_error='Synthetic delivery failure' WHERE request_id=? AND delivery_status='PENDING'",
+            (request_id,),
+        )
+        assert result.rowcount == 1
+
+
 def wait_ready(url):
     for _ in range(60):
         try:
@@ -321,7 +336,15 @@ def main():
             laptop.get_by_label('Completion notes').fill('Synthetic verification')
             laptop.get_by_role('button', name='Save task').click()
             expect(laptop.get_by_role('cell', name='DONE', exact=True)).to_be_visible(timeout=15000)
+            _seed_workforce_failed_delivery(request_id)
             page.get_by_role('button', name='Automation', exact=True).click()
+            failed_event = page.locator('table:visible tbody tr').filter(has_text='Synthetic delivery failure')
+            expect(failed_event).to_be_visible(timeout=15000)
+            retry = failed_event.get_by_role('button', name='Retry simulated delivery', exact=True)
+            expect(retry).to_be_visible()
+            page.once('dialog', lambda dialog: dialog.accept())
+            retry.click()
+            expect(failed_event).not_to_be_visible(timeout=15000)
             simulate = page.get_by_role('button', name='Simulate provisioning', exact=True)
             expect(simulate).to_be_visible(timeout=15000)
             page.once('dialog', lambda dialog: dialog.accept())
