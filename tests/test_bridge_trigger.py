@@ -1,6 +1,8 @@
 import hashlib
 import hmac
+import io
 import json
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -88,3 +90,37 @@ def test_bridge_transport_failure_is_uncertain_and_redacted():
         with pytest.raises(bridge.BridgeError) as caught:
             bridge.submit(client, URL, "synthetic", EVENT)
     assert caught.value.retryable and "synthetic-private-detail" not in str(caught.value)
+
+
+@pytest.mark.parametrize("raw", [
+    b'{"event_id":"hr-1","event_id":"hr-2","data":{"name":"Hire","email":"hire@example.test","department":"IT"}}',
+    b'{"event_id":"hr-1","data":{"name":"Hire","email":"hire@example.test","department":"IT","department":"HR"}}',
+    b'{"event_id":"hr-1","data":{"name":"\\ud800","email":"hire@example.test","department":"IT"}}',
+])
+def test_cli_rejects_ambiguous_or_unencodable_event_without_transport(raw, monkeypatch, capsys):
+    monkeypatch.setenv("FLOWOPS_BRIDGE_TRIGGER_URL", URL)
+    monkeypatch.setenv("FLOWOPS_BRIDGE_TRIGGER_SECRET", "synthetic")
+    monkeypatch.setattr(bridge.sys, "stdin", SimpleNamespace(buffer=io.BytesIO(raw)))
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("Invalid input must never open the HTTP client")
+
+    monkeypatch.setattr(bridge.httpx, "Client", forbidden)
+    assert bridge.main() == 2
+    captured = capsys.readouterr()
+    assert not captured.out
+    assert "Traceback" not in captured.err
+
+
+@pytest.mark.parametrize("raw", [
+    b'{"status":"replayed","delivery_id":7,"delivery_status":[]}',
+    b'{"status":"replayed","delivery_id":7,"delivery_status":{}}',
+    b'{"status":"replayed","delivery_id":7,"delivery_status":"failed","delivery_status":"succeeded"}',
+    b'{"status":"queued","delivery_id":7,"delivery_id":8}',
+])
+def test_bridge_malformed_receipt_requires_reconciliation(raw):
+    with httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(200, content=raw))) as client:
+        with pytest.raises(bridge.BridgeError) as caught:
+            bridge.submit(client, URL, "synthetic", EVENT)
+    assert caught.value.retryable
+    assert "reconcile" in str(caught.value).lower()

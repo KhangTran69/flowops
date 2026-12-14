@@ -5,7 +5,6 @@ The inbound credential never travels to FlowOps and the caller cannot select
 the destination, tenant or signing credential.
 """
 
-import json
 import os
 import secrets
 
@@ -52,7 +51,7 @@ def create_app(environ=None, *, transport=None):
                 return reply(413, {"error": "Event exceeds bridge size limit."})
             raw.extend(chunk)
         try:
-            event = json.loads(raw)
+            event = bridge.strict_json_loads(raw)
             bridge.encode_event(event)
         except (ValueError, UnicodeError, RecursionError):
             return reply(422, {"error": "Invalid HR event."})
