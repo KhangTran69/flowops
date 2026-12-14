@@ -26,5 +26,19 @@
     "delivery_id": "positive integer"
   },
   "nativeExport": "Build and bind a trusted runner in the platform sandbox; export from that workspace only after validation.",
-  "platform": "Power Automate"
+  "platform": "Power Automate",
+  "httpExecution": {
+    "artifactType": "private-http-runner-reference",
+    "method": "POST",
+    "path": "/bridge/hr",
+    "authentication": "Bearer credential bound from platform secret store",
+    "contentType": "application/json",
+    "schemaRef": "../signed-hr-event.schema.json",
+    "statusHandling": {
+      "200": "Validate receipt; no workflow completion claim",
+      "409": "Stop and reconcile",
+      "503": "Reconcile before same-event retry",
+      "401,413,415,422": "Stop and correct input or authentication"
+    }
+  }
 }
