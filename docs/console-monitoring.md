@@ -22,6 +22,12 @@ are process-local and are not a substitute for worker liveness monitoring.
   remain provisional, and protected staging requires an authenticated private
   scraper. No external alert receiver is configured by this change.
 
+The [synthetic workflow canary](runbooks/workflow-canary.md) runs through an
+isolated PostgreSQL demo API, scheduler and worker in Docker CI and in an
+hourly scheduled workflow. Its JSON report records end-to-end completion or
+failure. Scheduled CI is an isolated smoke signal, not liveness evidence for
+a running staging or production stack.
+
 ## Recovery checks
 
 Inspect job status and execution audit before retrying. A failed downstream

@@ -53,3 +53,10 @@ test('workforce contracts fail closed on malformed scope and counts', () => {
   assert(!responseSchema('GET','/workforce/employees').safeParse([{id:1,full_name:'Synthetic'}]).success)
   assert(!responseSchema('GET','/workforce/onboarding-requests/1').safeParse({id:1,tasks:[]}).success)
 })
+
+test('simulated workforce recovery receipt is validated', () => {
+  const schema = responseSchema('POST', '/workforce/automation/events/test/retry-simulated')
+  assert(schema.safeParse({event_id:'test',delivery_status:'PENDING'}).success)
+  assert(!schema.safeParse({event_id:'test',delivery_status:'DELIVERED'}).success)
+  assert(!schema.safeParse({delivery_status:'PENDING'}).success)
+})

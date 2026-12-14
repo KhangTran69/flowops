@@ -42,6 +42,15 @@
         "shared_teams",
         "shared_sharepoint"
       ]
+    },
+    {
+      "name": "Signed HR Trigger - FlowOps",
+      "type": "cloud-flow",
+      "trigger": "Authenticated HR request",
+      "definition": "signed-hr-trigger.json",
+      "connections": [
+        "approved-signing-runner"
+      ]
     }
   ],
   "deployment": {

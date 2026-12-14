@@ -14,9 +14,23 @@ from typing import Any
 from sqlalchemy import and_, or_, select, true, update
 from sqlalchemy.orm import Session
 
-from src import db, jobs, payloads
+from src import db, jobs, lease_clock, payloads
 
 DEFAULT_LEASE_SECONDS = 60
+
+
+def enqueue_delivery(
+    session: Session, *, url: str, payload_json: str, ticket_id: str | None = None,
+    attempts: int = 0, last_error: str | None = None,
+) -> db.NotificationOutboxRecord:
+    """Queue a delivery on the same clock used to determine retry eligibility."""
+    at = lease_clock.sample(session)
+    record = db.NotificationOutboxRecord(
+        url=url, payload_json=payload_json, ticket_id=ticket_id, status="pending",
+        attempts=attempts, last_error=last_error, next_attempt_at=at, created_at=at, updated_at=at,
+    )
+    session.add(record)
+    return record
 
 
 def _due(now: datetime, *, manual: bool = False):
@@ -45,8 +59,9 @@ def claim_delivery(
     """Claim one due pending delivery for this dispatcher."""
     if lease_seconds <= 0:
         raise ValueError("Notification lease must be positive.")
-    use_wall_clock = now is None
-    now = now or db.utcnow()
+    use_live_clock = now is None
+    postgres = session.get_bind().dialect.name == "postgresql"
+    now = lease_clock.sample(session, now)
     token = uuid.uuid4().hex
     table = db.NotificationOutboxRecord
     condition = _due(now, manual=manual)
@@ -54,7 +69,7 @@ def claim_delivery(
     if notification_id is not None:
         query = query.where(table.id == notification_id)
     def candidates() -> Iterator[int]:
-        if session.get_bind().dialect.name != "postgresql":
+        if not postgres:
             yield from session.execute(query).scalars().all()
             return
         # Lock only the row being processed. If it is an abandoned delivery
@@ -68,6 +83,9 @@ def claim_delivery(
             yield candidate
 
     for notification_id in candidates():
+        if postgres and use_live_clock:
+            now = lease_clock.sample(session)
+            condition = _due(now, manual=manual)
         # A claim consumes one attempt before any external request. A crash
         # after sending is ambiguous; stop after the budget, rather than
         # silently delivering forever. Explicit requeue clears the lease
@@ -104,7 +122,7 @@ def claim_delivery(
             session.expire_all()
             # The commit releases the row lock. Never return a replacement
             # owner's token if takeover or terminalization won before reload.
-            checked_at = db.utcnow() if use_wall_clock else now
+            checked_at = lease_clock.sample(session) if use_live_clock else now
             return session.execute(select(table).where(
                 table.id == notification_id, table.status == "pending",
                 table.lease_owner_token == token, table.lease_expires_at > checked_at,
@@ -126,7 +144,7 @@ def finalize_delivery(
     delay_seconds: int | None = None,
 ) -> str | None:
     """Finalize a claimed delivery, or return None if the lease was lost."""
-    now = now or db.utcnow()
+    now = lease_clock.after_row_lock(session, db.NotificationOutboxRecord.id, notification_id, now)
     table = db.NotificationOutboxRecord
     record = session.get(table, notification_id)
     if (

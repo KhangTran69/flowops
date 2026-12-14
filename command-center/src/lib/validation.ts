@@ -86,6 +86,7 @@ export function responseSchema(method: string, path: string): z.ZodType | undefi
   if (/^\/workforce\/assets\/\d+\/assign$/.test(path)) return z.object({ assignment_id: integer, asset_id: integer, employee_id: integer, assigned_at: text })
   if (/^\/workforce\/assets\/\d+\/return$/.test(path)) return wfAsset
   if (path === '/workforce/automation/events') return z.array(wfEvent)
+  if (/^\/workforce\/automation\/events\/[^/]+\/retry-simulated$/.test(path)) return z.object({ event_id: text, delivery_status: z.literal('PENDING') })
   if (path === '/workforce/automation/reminders') return z.array(wfReminder)
   if (path === '/workforce/audit') return z.array(wfAudit)
   if (/^\/workforce\/automation\/events\/[^/]+\/simulate$/.test(path)) return z.object({ eventId: text, workflowStatus: text, simulated: z.boolean().optional(), duplicate: z.boolean().optional() })

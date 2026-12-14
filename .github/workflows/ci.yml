@@ -138,6 +138,16 @@ jobs:
           path: backup-restore-timings.txt
           if-no-files-found: error
 
+      - name: Verify synthetic workflow canary through real worker
+        run: docker compose exec -T -e FLOWOPS_DISPOSABLE_CANARY=1 app python -m scripts.workflow_canary > workflow-canary.json
+      - name: Upload workflow canary evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: workflow-canary
+          path: workflow-canary.json
+          if-no-files-found: error
+
       - name: Collect service logs
         if: always()
         run: docker compose logs
