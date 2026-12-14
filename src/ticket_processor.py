@@ -6,6 +6,7 @@ normalizes it into FlowOps' internal ticket format, and saves it as JSON.
 
 import json
 import os
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -35,6 +36,14 @@ def _is_exact_type(value: Any, expected: type) -> bool:
     if expected is int and isinstance(value, bool):
         return False
     return type(value) is expected
+
+
+def valid_ticket_identifier(value: str) -> bool:
+    """Accept intake/manual numeric IDs and path-safe generated trigger IDs."""
+    return isinstance(value, str) and (
+        re.fullmatch(r"-?[0-9]+", value) is not None
+        or re.fullmatch(r"trig-[A-Za-z0-9_.:-]{1,59}", value) is not None
+    )
 
 
 def validate_ticket(payload: Any) -> dict:

@@ -160,7 +160,8 @@ def test_mcp_workflow_and_trigger_reads_enforce_backend_scope(client, monkeypatc
     assert reader.get_workflow_run(run_ids["acme"])["id"] == run_ids["acme"]
     with pytest.raises(FlowOpsToolError, match="404"):
         reader.get_workflow_run(run_ids["globex"])
-    for admin_read in (reader.list_workflow_definitions, reader.list_triggers,
+    for admin_read in (reader.list_workflow_definitions, reader.list_triggers, reader.list_connector_checkpoints,
+                       lambda: reader.list_trigger_receipts("mcp-trigger"),
                        lambda: reader.get_workflow_definition(key), lambda: reader.get_trigger("mcp-trigger")):
         with pytest.raises(FlowOpsToolError, match="403"):
             admin_read()
@@ -177,8 +178,8 @@ def test_mcp_ticket_tools_reject_invalid_ids_before_http(method, ticket_id):
             getattr(FlowOpsTools(client), method)(ticket_id)
 
 
-@pytest.mark.parametrize("ticket_id", ["101", "-101"])
-def test_mcp_ticket_tools_preserve_numeric_ids(ticket_id):
+@pytest.mark.parametrize("ticket_id", ["101", "-101", "trig-" + "a" * 59, "trig-demo-source-abcd1234"])
+def test_mcp_ticket_tools_preserve_supported_ids(ticket_id):
     requests = []
 
     def record_request(request):
@@ -190,3 +191,26 @@ def test_mcp_ticket_tools_preserve_numeric_ids(ticket_id):
         assert reader.get_ticket(ticket_id)["ticket_id"] == ticket_id
         assert reader.triage_ticket(ticket_id)["ticket_id"] == ticket_id
     assert requests == [("GET", f"/tickets/{ticket_id}"), ("POST", f"/tickets/{ticket_id}/ai-triage")]
+
+
+def test_mcp_ticket_filters_are_applied_before_pagination():
+    def handler(request):
+        assert request.url.path == "/tickets"
+        assert dict(request.url.params) == {"limit": "5", "status": "open", "queue": "it-network"}
+        return httpx.Response(200, json=[{"ticket_id": "101", "status": "open", "queue": "it-network"}])
+
+    with httpx.Client(base_url="http://flowops.test", transport=httpx.MockTransport(handler)) as client:
+        assert FlowOpsTools(client).list_tickets(status="open", queue="it-network", limit=5)[0]["ticket_id"] == "101"
+
+
+def test_mcp_trigger_receipts_exclude_payload_and_raw_error():
+    def handler(request):
+        assert request.url.path == "/triggers/hr/deliveries"
+        return httpx.Response(200, json=[{"id": 7, "trigger_key": "hr", "event_id": "event-1",
+                                         "status": "failed", "payload": {"name": "Private"},
+                                         "error": "Sensitive diagnostic"}])
+
+    with httpx.Client(base_url="http://flowops.test", transport=httpx.MockTransport(handler)) as client:
+        receipt = FlowOpsTools(client).list_trigger_receipts("hr")[0]
+    assert receipt["id"] == 7 and receipt["status"] == "failed"
+    assert "payload" not in receipt and "error" not in receipt

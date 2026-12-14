@@ -205,6 +205,9 @@ roles, idempotency and audit as people):
 |---|---|
 | `list_tickets`, `get_ticket`, `triage_ticket` | read (triage only suggests) |
 | `list_pending_approvals`, `list_failed_jobs` | read |
+| `list_workflow_definitions`, `get_workflow_definition`, `list_triggers`, `get_trigger` | read, global administrator |
+| `list_workflow_runs`, `get_workflow_run` | read, backend tenant scope |
+| `list_connector_checkpoints`, `list_trigger_receipts` | read, global administrator; redacted checkpoint/receipt metadata |
 | `automation_kpis`, `tenant_drift_report` | read |
 | `request_onboarding`, `retry_job` | write, only with `FLOWOPS_MCP_ALLOW_WRITES=true` |
 
