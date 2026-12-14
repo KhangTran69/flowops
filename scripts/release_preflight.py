@@ -7,7 +7,7 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError
 
-from src import ui_session
+from src import ui_session, web
 from src.auth import validate_auth_configuration
 from src.deps import validate_webhook_configuration, validate_workforce_integration_configuration
 
@@ -20,6 +20,13 @@ def validate_release(environ: dict[str, str]) -> None:
         raise ValueError("Only the release command may run Fly migrations.")
     if environ.get("FLOWOPS_DEV_BEARER_TOKEN") or environ.get("FLOWOPS_DEMO_USERS"):
         raise ValueError("Development credentials must not be configured for protected releases.")
+    # Check the same local-only retirement settings as application startup,
+    # before Alembic can modify a protected database.
+    web.retirement_console_origin(environ)
+    web.workforce_retirement_console_origin(environ)
+    for name in ("FLOWOPS_COMMAND_CENTER_DEV", "FLOWOPS_COMMAND_CENTER_WORKFORCE_DEV"):
+        if environ.get(name, "false") != "false":
+            raise ValueError(f"{name} must remain disabled for protected releases.")
     for name in ("FLOWOPS_ACTION_ADAPTER", "FLOWOPS_AUTOMATION_ADAPTER", "FLOWOPS_AI_ADAPTER"):
         if environ.get(name) != "simulated":
             raise ValueError(f"{name} must remain simulated for this release candidate.")

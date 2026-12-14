@@ -213,3 +213,42 @@ acceptance; attach those separately before lifting any release gate.
 - The subsequent review-only integration includes #151 (ServiceNow adapter/polling checkpoint regression), #152 (local workforce retirement and rollback), #153 (Power Automate WDL authoring candidate and Rewst task/receipt expression), and #154 (anonymous protected-read preflight). Combined CI and external acceptance are separate requirements. The native authoring files are not verified workspace exports; the workforce rehearsal does not enable production browser access.
 
 External acceptance requires approved Entra identities and gateway configuration, scoped provider sandboxes, native workflow workspaces, manual keyboard/screen-reader review and representative protected PostgreSQL staging measurements. Hosting, public access and deployment require separate approval. None of the above candidate CI results establish those outcomes.
+
+### Authorized protected staging read benchmark
+
+`python -m scripts.benchmark_staging_console` measures real HTTPS API reads
+with the existing closed-loop benchmark scenarios and provisional 500 ms p95
+budget. It never seeds or changes remote data. Before running it, obtain
+explicit authorization for a PostgreSQL-backed synthetic staging tenant,
+seed at least 250 tickets titled Benchmark VPN ticket and 50 workflow runs
+with synthetic employee names Bench 0 through Bench 49 using the approved
+staging fixture procedure. Set FLOWOPS_STAGING_BENCHMARK_AUTHORIZED=1,
+FLOWOPS_STAGING_BENCHMARK_ORIGIN, FLOWOPS_STAGING_BENCHMARK_TENANT (a dedicated
+benchmark-* key), FLOWOPS_STAGING_BENCHMARK_DATABASE=postgresql,
+FLOWOPS_STAGING_BENCHMARK_REVISION and a new FLOWOPS_STAGING_BENCHMARK_REPORT
+path. Supply FLOWOPS_STAGING_BENCHMARK_BEARER from the approved secret store
+for a scoped operator, never a global administrator. The tool verifies identity
+and visible fixture counts before sending the bounded workload, never follows
+redirects, reports no subject or row bodies, and exits nonzero for failed
+reads or a provisional latency budget miss. The deployed revision and database
+engine are operator declarations; verify them separately. Queue, migration,
+manual accessibility and production threshold acceptance remain distinct.
+
+The protected read workload has 363 requests including preflight. Use a
+separate benchmark operator credential and set
+`FLOWOPS_STAGING_BENCHMARK_REQUESTS_PER_MINUTE` to a reviewed budget no higher
+than its effective staging admission limit (default 100, below the shipped
+120/minute candidate). The runner budgets batches over a conservative
+61-second rolling window and preserves the requested concurrency within each
+batch. It includes deliberate waiting in throughput elapsed time, excludes
+that waiting from individual HTTP latency, and reports pacing separately.
+A 429 or any failed read still fails the benchmark; no rate limit is changed
+or bypassed. Shared traffic or stricter gateway quotas may still cause failure.
+
+## Verified integration evidence — 2026-12-14
+
+- [PR #155, CI 49093163225](https://github.com/KhangTran69/flowops/actions/runs/49093163225) at `93c14c4`, [#156, CI 49093341333](https://github.com/KhangTran69/flowops/actions/runs/49093341333) at `92643f8`, and [#157, CI 49093439571](https://github.com/KhangTran69/flowops/actions/runs/49093439571) at `c559fb7` each passed all 14 jobs. The last coverage job recorded 999 passed, 94 skipped, 88.18% application coverage. These establish offline regression and isolated browser evidence, not protected staging or manual WCAG acceptance.
+- [PR #158, CI 49223482278](https://github.com/KhangTran69/flowops/actions/runs/49223482278) at `7c12fca` passed all 14 jobs (1004 passed, 94 skipped, 88.21%). Generated trigger ticket identifiers now use the same path-safe lookup contract in REST and MCP; tenant denial is retained. MCP exposes read-only redacted connector checkpoints and trigger receipt metadata with the existing global-administrator authorization.
+- The next integration incorporates #159 (pre-migration rejection of local console rehearsals), #160 (admission-budget pacing of the protected staging benchmark), and #161 (real Jira/ServiceNow adapter regression with competing PostgreSQL pollers and durable notification deduplication). Their exact combined revision still requires CI. These changes do not enable a production browser preview, change server rate limits or establish live provider acceptance.
+
+The remaining external release gates and human approval requirements are unchanged. The coverage floor remains 87%; no deployment or merge is authorized by this evidence.

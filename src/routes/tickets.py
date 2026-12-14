@@ -11,7 +11,6 @@ OpenAPI surface byte-identical across this decomposition.
 import hashlib
 import json
 import os
-import re
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -58,7 +57,7 @@ from src.schemas import (
     TicketHistoryOut,
     TicketIntakeRequest,
 )
-from src.ticket_processor import normalize_ticket
+from src.ticket_processor import normalize_ticket, valid_ticket_identifier
 
 router = APIRouter()
 
@@ -315,7 +314,7 @@ def create_manual_ticket(
 
 
 def _load_ticket(session: Session, ticket_id: str) -> db.TicketRecord:
-    if not re.fullmatch(r"-?[0-9]+", ticket_id):
+    if not valid_ticket_identifier(ticket_id):
         raise HTTPException(status_code=404, detail="Ticket not found.")
     record = session.get(db.TicketRecord, ticket_id)
     if record is None:
@@ -537,11 +536,7 @@ def get_ticket(
     actor: Actor = Depends(_operator_actor),
 ) -> TicketDetailOut:
     """Return one stored ticket."""
-    if not re.fullmatch(r"-?[0-9]+", ticket_id):
-        raise HTTPException(status_code=404, detail="Ticket not found.")
-    record = session.get(db.TicketRecord, ticket_id)
-    if record is None:
-        raise HTTPException(status_code=404, detail="Ticket not found.")
+    record = _load_ticket(session, ticket_id)
     _require_ticket_access(actor, record)
     detail = TicketDetailOut.model_validate(record, from_attributes=True)
     query = select(db.ExecutionLogRecord).where(

@@ -274,3 +274,98 @@ def test_postgres_incremental_window_survives_concurrent_poll_and_failure(databa
         assert state["watermark"] == "2026-12-12T12:06:00+00:00"
         assert state["cursor"] is None and "window_end" not in state
         assert session.query(db.EventRecord).count() == 2
+
+
+@pytest.mark.parametrize("provider", ["jira", "servicenow"])
+def test_postgres_real_provider_page_replay_deduplicates_trigger_effects(database, monkeypatch, provider):
+    import json
+    from datetime import datetime, timedelta, timezone
+    from threading import Event
+
+    at = datetime(2026, 12, 12, 12, 12, tzinfo=timezone.utc)
+    with db.SessionLocal() as session:
+        connector = db.ConnectorRecord(name="Provider replay", connector_type=provider, kind="polling",
+                                       enabled=True, config_json='{"incremental_polling":true}')
+        rule = db.TriggerRuleRecord(name="Notify on observed revision", source=provider, event_type="*",
+                                    predicate="True", action_type="notify", notify_url="https://hooks.example/synthetic",
+                                    enabled=True)
+        session.add_all([connector, rule])
+        session.commit()
+        connector_id, rule_id = connector.id, rule.id
+
+    def row(identity, minute):
+        if provider == "jira":
+            return {"id": str(identity), "fields": {"updated": f"2026-12-12T12:{minute:02d}:00+0000"}}
+        return {"sys_id": f"{identity:032x}", "number": f"INC{identity}",
+                "sys_updated_on": f"2026-12-12 12:{minute:02d}:00", "sys_mod_count": "1"}
+
+    def page(rows, token=None):
+        if provider == "jira":
+            return {"issues": rows, "isLast": token is None, **({"nextPageToken": token} if token else {})}
+        return {"result": rows}
+
+    pages = [(200, page([row(42, 6)], "next")), (503, {}), (200, page([row(43, 7)]))]
+    if provider == "servicenow":
+        pages.append((200, page([])))
+    pages.append((200, page([row(41, 5), row(42, 6), row(43, 7), row(44, 10)])))
+    if provider == "servicenow":
+        pages.append((200, page([])))
+    entered, release = Event(), Event()
+    queries = []
+
+    def get(url, **kwargs):
+        assert kwargs["allow_redirects"] is False
+        queries.append(kwargs["params"])
+        if len(queries) == 1:
+            entered.set()
+            assert release.wait(timeout=10)
+        status, payload = pages.pop(0)
+        response = connectors.requests.Response()
+        response.status_code = status
+        response._content = json.dumps(payload).encode()
+        response._content_consumed = True
+        return response
+
+    if provider == "jira":
+        adapter = connectors.JiraConnector("https://jira.example", "test", "test", "project=OPS", track_updates=True)
+    else:
+        adapter = connectors.ServiceNowConnector("https://snow.example", "test", "test", track_updates=True)
+    monkeypatch.setattr(connectors, "build_connector", lambda *a, **kw: adapter)
+    monkeypatch.setattr(connectors.requests, "get", get)
+
+    def checkpoint():
+        with db.SessionLocal() as session:
+            return connectors._poll_state(session.get(db.ConnectorRecord, connector_id))
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(connectors.poll_all_connectors, at, only_due=False)
+        try:
+            assert entered.wait(timeout=10)
+            assert pool.submit(connectors.poll_all_connectors, at, only_due=False).result(timeout=10) == 0
+        finally:
+            release.set()
+        assert first.result(timeout=10) == 1
+
+    initial = checkpoint()
+    assert initial["window_end"] == "2026-12-12T12:10:00+00:00"
+    assert connectors.poll_all_connectors(at + timedelta(minutes=1), only_due=False) == 0
+    assert checkpoint()["cursor"] == initial["cursor"]
+    assert checkpoint()["window_end"] == initial["window_end"]
+    assert checkpoint()["failures"] == 1
+    assert connectors.poll_all_connectors(at + timedelta(minutes=2), only_due=False) == 1
+    assert queries[1] == queries[2]
+    if provider == "servicenow":
+        assert "watermark" not in checkpoint()
+        assert connectors.poll_all_connectors(at + timedelta(minutes=3), only_due=False) == 0
+    assert checkpoint()["watermark"] == initial["window_end"]
+    assert connectors.poll_all_connectors(at + timedelta(minutes=30), only_due=False) == 2
+    if provider == "servicenow":
+        assert connectors.poll_all_connectors(at + timedelta(minutes=31), only_due=False) == 0
+    assert checkpoint()["watermark"] == "2026-12-12T12:40:00+00:00"
+    assert checkpoint()["cursor"] is None
+    assert not pages
+    with db.SessionLocal() as session:
+        assert session.query(db.EventRecord).count() == 4
+        assert session.query(db.NotificationOutboxRecord).count() == 4
+        assert session.get(db.TriggerRuleRecord, rule_id).fired_count == 4
+        assert session.query(db.ExecutionLogRecord).filter_by(action="trigger.notified", status="success").count() == 4

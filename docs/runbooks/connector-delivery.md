@@ -170,3 +170,9 @@ so review rule effects first. The bounds remain fixed across a failed first
 fetch, failed later page, and operator restart of the same window. Larger
 overlap increases replay volume and does not guarantee recovery of all
 provider-side late visibility or deleted/overwritten records.
+
+The PostgreSQL provider replay regression runs both real adapter parsers with
+mocked HTTP and concurrent pollers. It checks exclusive polling ownership,
+failed-page retention, frozen bounds, overlapping late revisions and one
+durable notification per observed revision. This is offline CI coverage;
+it does not execute provider HTTP or deliver the queued notifications.

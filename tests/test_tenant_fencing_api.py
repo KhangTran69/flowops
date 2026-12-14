@@ -868,3 +868,26 @@ def test_console_delivery_visibility_redacts_destination_and_fences_tenant(fenci
     assert client.get("/command-center/deliveries", params={"state": "pending"}).json() == []
     set_actor(_tenant_actor("tenant-b"))
     assert client.get("/command-center/deliveries").json()[0]["ticket_id"] == "950002"
+
+
+def test_trigger_generated_ticket_detail_and_triage_keep_tenant_fence(fencing_client):
+    client, set_actor = fencing_client
+    ticket_id = "trig-" + "a" * 59
+    with db.SessionLocal() as session:
+        session.add(db.TicketRecord(ticket_id=ticket_id, requester_id=7, title="Synthetic VPN issue",
+                                    status="open", priority="normal", tenant_key="tenant-a"))
+        session.commit()
+
+    reader = FlowOpsTools(client)
+    set_actor(_tenant_actor("tenant-a"))
+    assert reader.list_tickets()[0]["ticket_id"] == ticket_id
+    assert reader.get_ticket(ticket_id)["ticket_id"] == ticket_id
+    assert "summary" in reader.triage_ticket(ticket_id)
+    set_actor(_tenant_actor("tenant-b"))
+    assert reader.list_tickets() == []
+    assert client.get(f"/tickets/{ticket_id}").status_code == 404
+    assert client.post(f"/tickets/{ticket_id}/ai-triage").status_code == 404
+    with pytest.raises(FlowOpsToolError, match="404"):
+        reader.get_ticket(ticket_id)
+    with pytest.raises(FlowOpsToolError, match="404"):
+        reader.triage_ticket(ticket_id)

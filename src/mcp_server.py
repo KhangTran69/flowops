@@ -27,6 +27,8 @@ from typing import Any
 import httpx
 from mcp.server.mcpserver import MCPServer
 
+from src.ticket_processor import valid_ticket_identifier
+
 
 class FlowOpsToolError(RuntimeError):
     pass
@@ -54,18 +56,15 @@ class FlowOpsTools:
             raise FlowOpsToolError(f"{tool} is a write tool; set FLOWOPS_MCP_ALLOW_WRITES=true to enable it")
 
     def list_tickets(self, status: str | None = None, queue: str | None = None, limit: int = 20) -> list[dict]:
-        tickets = self._call("GET", "/tickets", params={"limit": 500})
-        filtered = [
-            t for t in tickets
-            if (status is None or t["status"] == status) and (queue is None or t.get("queue") == queue)
-        ]
-        return filtered[: max(1, min(limit, 100))]
+        """List matching tickets using server-side filtering before pagination."""
+        params = {"limit": max(1, min(limit, 100)), "status": status, "queue": queue}
+        return self._call("GET", "/tickets", params={k: v for k, v in params.items() if v is not None})
 
     @staticmethod
     def _ticket_id(ticket_id: str) -> str:
         """Match the REST ticket identifier contract before constructing a URL."""
-        if not re.fullmatch(r"-?[0-9]+", ticket_id):
-            raise FlowOpsToolError("Invalid ticket ID: expected a numeric identifier.")
+        if not valid_ticket_identifier(ticket_id):
+            raise FlowOpsToolError("Invalid ticket ID: expected a numeric or generated trigger identifier.")
         return ticket_id
 
     def get_ticket(self, ticket_id: str) -> dict:
@@ -164,6 +163,16 @@ class FlowOpsTools:
         """Inspect a trigger configuration without firing it."""
         return self._call("GET", f"/triggers/{self._resource_key(key)}")
 
+    def list_connector_checkpoints(self, limit: int = 50, offset: int = 0) -> list[dict]:
+        """Inspect redacted connector checkpoints; global administrator required."""
+        return self._call("GET", "/connectors/status", params={"limit": max(1, min(limit, 100)), "offset": max(0, offset)})
+
+    def list_trigger_receipts(self, key: str) -> list[dict]:
+        """Inspect recent trigger receipt identities and outcomes; global administrator required."""
+        rows = self._call("GET", f"/triggers/{self._resource_key(key)}/deliveries")
+        fields = ("id", "trigger_key", "event_id", "status", "request_id", "received_at", "processed_at")
+        return [{field: row.get(field) for field in fields} for row in rows]
+
     def automation_kpis(self, days: int = 30) -> dict:
         return self._call("GET", "/reports/summary", params={"days": days})
 
@@ -175,7 +184,7 @@ TOOL_NAMES = (
     "list_tickets", "get_ticket", "triage_ticket", "list_pending_approvals", "request_onboarding",
     "list_failed_jobs", "retry_job", "automation_kpis", "tenant_drift_report",
     "list_workflow_definitions", "get_workflow_definition", "list_workflow_runs", "get_workflow_run",
-    "list_triggers", "get_trigger",
+    "list_triggers", "get_trigger", "list_connector_checkpoints", "list_trigger_receipts",
 )
 
 

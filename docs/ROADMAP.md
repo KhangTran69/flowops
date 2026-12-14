@@ -13,6 +13,14 @@ work lands. It is the source of truth for *what is next*; the
 
 ---
 
+## Verified integration evidence — 2026-12-14
+
+- [PR #155, CI 49093163225](https://github.com/KhangTran69/flowops/actions/runs/49093163225) at `93c14c4`, [#156, CI 49093341333](https://github.com/KhangTran69/flowops/actions/runs/49093341333) at `92643f8`, and [#157, CI 49093439571](https://github.com/KhangTran69/flowops/actions/runs/49093439571) at `c559fb7` each passed all 14 jobs. The last coverage job recorded 999 passed, 94 skipped, 88.18% application coverage. These establish offline regression and isolated browser evidence, not protected staging or manual WCAG acceptance.
+- [PR #158, CI 49223482278](https://github.com/KhangTran69/flowops/actions/runs/49223482278) at `7c12fca` passed all 14 jobs (1004 passed, 94 skipped, 88.21%). Generated trigger ticket identifiers now use the same path-safe lookup contract in REST and MCP; tenant denial is retained. MCP exposes read-only redacted connector checkpoints and trigger receipt metadata with the existing global-administrator authorization.
+- The next integration incorporates #159 (pre-migration rejection of local console rehearsals), #160 (admission-budget pacing of the protected staging benchmark), and #161 (real Jira/ServiceNow adapter regression with competing PostgreSQL pollers and durable notification deduplication). Their exact combined revision still requires CI. These changes do not enable a production browser preview, change server rate limits or establish live provider acceptance.
+
+The remaining external release gates and human approval requirements are unchanged. The coverage floor remains 87%; no deployment or merge is authorized by this evidence.
+
 ## Verified integration evidence — 2026-12-13
 
 - Review-only integration PR #144, revision `577ac6fcd0d3f10d2d2a8e13cd223d9498485b9b`: [CI run 49079839236](https://github.com/KhangTran69/flowops/actions/runs/49079839236) passed all 14 jobs. Coverage job: 927 passed, 94 skipped, 88.10% application coverage (87% minimum). PRs #141 and #143 also passed their corrected CI runs.
@@ -155,7 +163,7 @@ Found already implemented during execution: the ledger consults
 Decide the trajectory explicitly: **the React command center is the operator
 console; the Jinja console is frozen and then retired.**
 
-- [ ] Write the parity checklist into `command-center/README.md` — pages
+- [x] Write the parity checklist into `command-center/README.md` — pages
       missing today: analytics, triggers (+ connector webhook surface),
       workflow jobs, notifications/outbox, knowledge base, workforce module.
       Each port = typed contract in `contracts.ts` + runtime response
@@ -163,7 +171,7 @@ console; the Jinja console is frozen and then retired.**
       established).
 - [ ] Port in that order (operator value × frequency): workflow jobs →
       notifications → analytics → triggers → knowledge base → workforce.
-- [ ] Keep `/dashboard` (public monitoring) and `/` (landing) server-rendered;
+- [x] Keep `/dashboard` (public monitoring) and `/` (landing) server-rendered;
       they are not operator surfaces.
 - [ ] Only after parity + browser tests pass: hide Jinja `/ui/*` routes behind
       a flag for one release, then remove them. Never two live consoles.
