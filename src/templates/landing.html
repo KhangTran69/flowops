@@ -12,7 +12,7 @@
     </p>
     <div class="hero-actions">
       <a class="button primary" href="/dashboard">Open dashboard</a>
-      <a class="button" href="/ui/onboarding-requests">Onboarding requests</a>
+      <a class="button" href="{{ operator_link('/ui/onboarding-requests', '/requests') }}">Onboarding requests</a>
       <a class="button ghost" href="/docs">Explore the API</a>
     </div>
     <p class="status-line">
@@ -57,12 +57,12 @@
     <article class="feature-card">
       <h3>Onboarding checklists</h3>
       <p>Approval gates, item execution, and progress tracking per employee.</p>
-      <a href="/ui/onboarding-requests">Open onboarding →</a>
+      <a href="{{ operator_link('/ui/onboarding-requests', '/requests') }}">Open onboarding →</a>
     </article>
     <article class="feature-card">
       <h3>Notification outbox</h3>
       <p>Failed webhooks stay visible, dead-letter cleanly, and can be requeued.</p>
-      <a href="/ui/notifications">Inspect outbox →</a>
+      <a href="{{ operator_link('/ui/notifications', '/deliveries') }}">Inspect outbox →</a>
     </article>
     <article class="feature-card">
       <h3>Execution logs</h3>
@@ -107,9 +107,9 @@
   </div>
   <div class="link-grid">
     <a class="link-card" href="/dashboard"><strong>Monitoring dashboard</strong><span>Runs, routing, notifications</span></a>
-    <a class="link-card" href="/ui/onboarding-requests"><strong>Onboarding</strong><span>Requests, checklists, actions</span></a>
-    <a class="link-card" href="/ui/notifications"><strong>Notification outbox</strong><span>Pending and dead-letter deliveries</span></a>
-    <a class="link-card" href="/ui/workflow-jobs"><strong>Workflow jobs</strong><span>Durable execution queue</span></a>
+    <a class="link-card" href="{{ operator_link('/ui/onboarding-requests', '/requests') }}"><strong>Onboarding</strong><span>Requests, checklists, actions</span></a>
+    <a class="link-card" href="{{ operator_link('/ui/notifications', '/deliveries') }}"><strong>Notification outbox</strong><span>Pending and dead-letter deliveries</span></a>
+    <a class="link-card" href="{{ operator_link('/ui/workflow-jobs', '/jobs') }}"><strong>Workflow jobs</strong><span>Durable execution queue</span></a>
   </div>
 </section>
 {% endblock %}

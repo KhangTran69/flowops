@@ -3,6 +3,7 @@
 import os
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from fastapi import Request
 from fastapi.responses import HTMLResponse
@@ -10,6 +11,40 @@ from fastapi.templating import Jinja2Templates
 
 BASE_DIR = Path(__file__).resolve().parent
 templates = Jinja2Templates(directory=str(BASE_DIR / "templates"))
+
+
+def retirement_console_origin() -> str | None:
+    """Validate the opt-in, local-only legacy UI retirement rehearsal."""
+    enabled = os.environ.get("FLOWOPS_LEGACY_UI_REHEARSAL", "0")
+    if enabled == "0":
+        return None
+    if enabled != "1":
+        raise ValueError("FLOWOPS_LEGACY_UI_REHEARSAL must be 0 or 1")
+    if os.environ.get("FLOWOPS_ENVIRONMENT", "development") != "development" or any(
+        os.environ.get(f"FLOWOPS_{adapter}_ADAPTER", "simulated") != "simulated"
+        for adapter in ("ACTION", "AI", "AUTOMATION")
+    ):
+        raise ValueError("Legacy UI rehearsal requires simulated development")
+    origin = os.environ.get("FLOWOPS_LEGACY_UI_CONSOLE_ORIGIN", "http://127.0.0.1:8787")
+    parsed = urlsplit(origin)
+    if (
+        any(char.isspace() for char in origin)
+        or parsed.scheme not in {"http", "https"}
+        or parsed.hostname not in {"localhost", "127.0.0.1", "::1"}
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.path not in {"", "/"}
+        or parsed.query
+        or parsed.fragment
+        or parsed.port == 0
+    ):
+        raise ValueError("Legacy UI rehearsal requires a loopback console origin")
+    return f"{parsed.scheme}://{parsed.netloc}"
+
+
+def operator_link(legacy_path: str, react_path: str) -> str:
+    origin = retirement_console_origin()
+    return origin + react_path if origin else legacy_path
 
 
 def render(
@@ -22,6 +57,7 @@ def render(
     """Render one template with the request available to url_for and escapes."""
     values = {
         "request": request,
+        "operator_link": operator_link,
         "actor": getattr(request.state, "actor", None),
         "csrf_token": getattr(request.state, "csrf_token", ""),
         "ui_auth_required": os.environ.get(

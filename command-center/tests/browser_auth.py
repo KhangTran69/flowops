@@ -43,10 +43,14 @@ def main():
             "method": "POST", "path": "/workflow-definitions", "body": {},
         }, headers={"X-FlowOps-Request": "1", "X-User-Role": "admin"})
         assert forged.status == 403
-        for path in ("/triggers", "/event-sources", "/triggers/browser-smoke-trigger/deliveries"):
+        for path in ("/triggers", "/event-sources", "/triggers/browser-smoke-trigger/deliveries", "/workflow-definitions"):
             denied = page.request.post(console + "/api/flowops", data={"method": "GET", "path": path},
                                        headers={"X-FlowOps-Request": "1", "X-User-Role": "admin"})
-            assert denied.status == 403
+            # Upstream errors are returned in the proxy JSON envelope.
+            denial = denied.json()
+            assert denied.status in (200, 403), path
+            assert denial["ok"] is False and denial["status"] == 403, path
+            assert "data" not in denial, path
         for method, path in (("GET", "/workforce/employees"), ("POST", "/workforce/employees"),
                              ("PATCH", "/workforce/tasks/1"), ("POST", "/workforce/automation/events/test/retry-simulated")):
             denied = page.request.post(console + "/api/flowops", data={"method": method, "path": path, "body": {}},

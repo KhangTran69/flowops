@@ -71,3 +71,33 @@ Ticket listing now preserves numeric upstream order and then sorts opaque IDs
 lexically, with deterministic pagination across SQLite and PostgreSQL and no
 integer cast or overflow for 64-digit IDs. The concurrent ticket-target test
 also exercises this operator read path.
+
+### Private HTTP execution adapter
+
+For platforms that cannot run a Python subprocess, the same signing runner
+is available as a separate authenticated HTTP application. It is not mounted
+on the main FlowOps API and is not enabled in Compose. Configure a dedicated
+runner with the existing fixed trigger URL/signing credential and a distinct
+managed `FLOWOPS_BRIDGE_INGRESS_TOKEN` (at least 32 characters). Start a
+local rehearsal with:
+
+```bash
+uvicorn scripts.bridge_http:create_app --factory --host 127.0.0.1 --port 8790
+```
+
+The authorized platform sends the shared JSON schema to `POST /bridge/hr`
+with its own bearer credential and application/json. For any remote access,
+place the runner behind an approved private HTTPS gateway with restricted
+network access and request rate limits. Bind the credential in the platform's
+secret store, suppress request/response payload logging, and never expose the
+signing credential to the platform. Use one fixed runner configuration per
+source; the HTTP body cannot choose a destination or tenant.
+
+HTTP 200 contains only the validated receipt. 401, 413, 415 and 422 mean
+stop and correct authentication/input. 409 means operator reconciliation;
+503 means an uncertain or transient delivery requiring reconciliation before
+retrying with the same event ID. Do not enable blanket automatic retries.
+The adapter does not start or approve a workflow. Offline tests use mocked
+upstream transport and verify authentication, signature, replay, bounded input,
+redirect rejection and uncertain outcomes. Native platform export, import,
+credential binding and actual execution remain separate acceptance steps.
