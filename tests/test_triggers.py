@@ -663,3 +663,67 @@ def test_event_source_crud_api(client, session):
     list_resp = client.get("/event-sources")
     assert list_resp.status_code == 200
     assert len(list_resp.json()) == 1
+
+
+def test_workflow_sweep_visits_waiting_runs_and_dispatches_due_trigger(session, monkeypatch):
+    from src.services import connectors
+
+    now = db.utcnow()
+    ids = []
+    for index in range(3):
+        request = db.OnboardingRequestRecord(
+            request_type="onboarding",
+            employee_name=f"Sweep {index}",
+            employee_email=f"sweep-{index}@example.test",
+            department="IT",
+            requester_id=7,
+        )
+        session.add(request)
+        session.flush()
+        session.add(db.ChecklistItemRecord(
+            request_id=request.id, step="Gated", step_key="gated",
+            queue="it", requires_approval=True, status="pending", action="none",
+        ))
+        session.flush()
+        ids.append(scheduler.start_run(session, request.id, now=now).id)
+    held = session.get(db.WorkflowRunRecord, ids[1])
+    held.lease_owner_token = "another-scheduler"
+    held.lease_expires_at = now + timedelta(minutes=5)
+    session.commit()
+
+    trigger = _create_trigger(session, key="sweep-due")
+    trigger.schedule_kind = "interval"
+    trigger.interval_seconds = 60
+    trigger.last_fired_at = now - timedelta(minutes=2)
+    session.commit()
+
+    real_tick = scheduler.tick
+    seen = []
+
+    def once_per_run(session, run_id=None, **kwargs):
+        assert run_id is not None and run_id not in seen
+        seen.append(run_id)
+        return real_tick(session, run_id=run_id, **kwargs)
+
+    monkeypatch.setattr(scheduler, "tick", once_per_run)
+    monkeypatch.setattr(scheduler, "SWEEP_PAGE_SIZE", 1)
+    polls = []
+
+    def fake_poll(*, now=None):
+        polls.append(now)
+        return 0
+
+    monkeypatch.setattr(connectors, "poll_all_connectors", fake_poll)
+    advanced = scheduler.tick_all(now=now)
+    assert seen == ids
+    assert [(run.id, run.status) for run in advanced] == [
+        (ids[0], "running"), (ids[2], "running"),
+    ]
+    assert polls == [now]
+    session.refresh(held)
+    assert held.lease_owner_token == "another-scheduler"
+    delivery = session.execute(select(db.TriggerDeliveryRecord)).scalar_one()
+    assert delivery.trigger_key == "sweep-due"
+    assert delivery.status == "queued"
+    job = session.execute(select(db.WorkflowJobRecord)).scalar_one()
+    assert job.job_type == jobs.JOB_TRIGGER_EXECUTE
