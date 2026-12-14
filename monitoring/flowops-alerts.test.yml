@@ -67,3 +67,36 @@ tests:
               severity: warning
             exp_annotations:
               summary: "Shared request admission is failing closed"
+  - interval: 1m
+    input_series:
+      - series: 'up{job="flowops-app",instance="app:8000"}'
+        values: '1 0 0 0 1'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: FlowOpsMetricsUnavailable
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: FlowOpsMetricsUnavailable
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "FlowOps metrics scrape is unavailable"
+      - eval_time: 4m
+        alertname: FlowOpsMetricsUnavailable
+        exp_alerts: []
+  - interval: 1m
+    input_series:
+      - series: 'up{job="unrelated",instance="other:8000"}'
+        values: '1+0x5'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: FlowOpsMetricsUnavailable
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: FlowOpsMetricsUnavailable
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "FlowOps metrics scrape is unavailable"

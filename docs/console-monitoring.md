@@ -15,8 +15,12 @@ are process-local and are not a substitute for worker liveness monitoring.
 - Use a representative staging workload to establish alert thresholds. Start with
   the original 500 ms p95 API target only for the agreed core read workload;
   do not interpret it as a measured production service level.
-- The example alert rules in monitoring/flowops-alerts.yml are not installed or
-  activated by this repository. Review and tune them before use.
+- The local Docker Compose demo loads `monitoring/flowops-alerts.yml` in
+  Prometheus. The Docker CI job checks the loaded alert group and a successful
+  API metrics scrape. `FlowOpsMetricsUnavailable` warns after two minutes of
+  failed or missing scrapes; it does not establish workflow health. Thresholds
+  remain provisional, and protected staging requires an authenticated private
+  scraper. No external alert receiver is configured by this change.
 
 ## Recovery checks
 
