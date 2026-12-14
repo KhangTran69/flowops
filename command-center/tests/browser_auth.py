@@ -48,7 +48,7 @@ def main():
                                        headers={"X-FlowOps-Request": "1", "X-User-Role": "admin"})
             assert denied.status == 403
         for method, path in (("GET", "/workforce/employees"), ("POST", "/workforce/employees"),
-                             ("PATCH", "/workforce/tasks/1")):
+                             ("PATCH", "/workforce/tasks/1"), ("POST", "/workforce/automation/events/test/retry-simulated")):
             denied = page.request.post(console + "/api/flowops", data={"method": method, "path": path, "body": {}},
                                        headers={"X-FlowOps-Request": "1", "X-User-Role": "admin"})
             assert denied.status in (400, 403)
