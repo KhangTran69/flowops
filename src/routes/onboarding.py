@@ -143,6 +143,10 @@ def create_onboarding_request(
                         "processing; retry the request."
                     ),
                 )
+        else:
+            # Publish the request and its checklist before returning 201.
+            # Request-scoped dependency cleanup may run after the response is sent.
+            session.commit()
         return result
     except Exception:
         if idempotency_key and owner_token is not None and not ownership_lost:
