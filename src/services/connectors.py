@@ -311,6 +311,17 @@ class JiraConnector(SourceConnector):
         return events, next_cursor
 
 
+def _servicenow_reference(value: Any) -> str | None:
+    """Normalize Table API reference fields, with or without reference links."""
+    if isinstance(value, dict):
+        value = value.get("value")
+    if value is None or value == "":
+        return None
+    if not isinstance(value, str):
+        raise ValueError("ServiceNow returned an invalid reference field.")
+    return value
+
+
 class ServiceNowConnector(SourceConnector):
     """Polls the ServiceNow Table API for recent incident updates."""
 
@@ -382,7 +393,7 @@ class ServiceNowConnector(SourceConnector):
                         "number": rec.get("number"),
                         "state": rec.get("state"),
                         "severity": rec.get("severity"),
-                        "assigned_to": (rec.get("assigned_to") or {}).get("value"),
+                        "assigned_to": _servicenow_reference(rec.get("assigned_to")),
                     },
                     title=f"SNOW {rec.get('number')}: {rec.get('short_description', '')}".strip(),
                     description=rec.get("description") or "",

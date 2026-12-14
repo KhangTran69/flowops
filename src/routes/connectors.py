@@ -13,6 +13,7 @@ import json
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -489,6 +490,15 @@ async def connector_webhook(
         payload = _json.loads(body or b"{}")
     except (_json.JSONDecodeError, UnicodeDecodeError) as exc:
         raise HTTPException(400, "Request body is not valid JSON.") from exc
+
+    # Slack's Events API verifies the callback URL before sending events.
+    # Keep the existing tenant credential and signature checks above; this
+    # handshake must never create an event or echo an unsigned challenge.
+    if isinstance(connector, connector_lib.SlackConnector) and isinstance(payload, dict) and payload.get("type") == "url_verification":
+        challenge = payload.get("challenge")
+        if not isinstance(challenge, str) or not challenge or len(challenge) > 1024:
+            raise HTTPException(422, "Invalid Slack URL verification challenge.")
+        return PlainTextResponse(challenge, status_code=200)  # type: ignore[return-value]
 
     try:
         events = connector.parse_webhook(payload)
