@@ -321,3 +321,51 @@ def test_offboarding_migration_reevaluates_changed_pending_predicate(client, mon
     assert client.get(f"/onboarding-requests/{request_id}").json()["checklist"][0]["status"] == "skipped"
     assert client.post(f"/offboarding-requests/{request_id}/steps/recover_laptop/complete").status_code == 409
     assert _ledger_rows(request_id) == []
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {},
+        {"action": "m365_provision"},
+        {"requires_approval": True},
+        {"join": "any"},
+        {"when": ["output.user_id is not null"]},
+        {"sla_minutes": 30},
+        {"escalation_queue": "it-escalation"},
+    ],
+)
+def test_definition_migration_preview_reports_rule_and_sla_changes(client, change):
+    key = "offboarding-preview"
+    steps = [
+        {"key": "recover_laptop", "step": "Recover laptop", "queue": "it-hardware"},
+        {"key": "archive_mailbox", "step": "Archive mailbox", "queue": "it-messaging"},
+        {"key": "revoke_licenses", "step": "Revoke licenses", "queue": "it-software",
+         "depends_on": ["recover_laptop", "archive_mailbox"]},
+    ]
+    definition = client.post(
+        "/workflow-definitions",
+        json={"key": key, "name": "Migration preview", "request_type": "offboarding", "steps": steps},
+    )
+    assert definition.status_code == 200, definition.text
+    assert client.post(f"/workflow-definitions/{key}/publish", json={"version": 1}).status_code == 200
+    created = client.post("/onboarding-requests", json={**OFFBOARDING, "definition_key": key})
+    assert created.status_code == 201, created.text
+    request_id = created.json()["id"]
+    changed = [*steps[:2], {**steps[2], **change}]
+    updated = client.put(f"/workflow-definitions/{key}", json={"steps": changed})
+    assert updated.status_code == 200, updated.text
+    assert client.post(f"/workflow-definitions/{key}/publish", json={"version": 2}).status_code == 200
+
+    preview = client.post(
+        f"/onboarding-requests/{request_id}/definition", json={"version": 2, "dry_run": True}
+    )
+    assert preview.status_code == 200, preview.text
+    assert preview.json()["changed"] == (["revoke_licenses"] if change else [])
+    assert preview.json()["added"] == []
+    assert preview.json()["removed"] == []
+    assert preview.json()["dry_run"] is True
+    current = client.get(f"/onboarding-requests/{request_id}").json()
+    assert current["definition_version"] == 1
+    assert _step(current, "revoke_licenses") == _step(created.json(), "revoke_licenses")
+    assert _ledger_rows(request_id) == []

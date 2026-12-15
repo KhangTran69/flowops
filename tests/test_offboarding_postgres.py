@@ -167,9 +167,19 @@ def test_postgres_ledger_replays_after_definition_migration(client, monkeypatch)
 
     changed = [dict(step) for step in steps]
     changed[0]["step"] = "Recover assigned laptop"
+    changed[1]["sla_minutes"] = 30
     version = client.put(f"/workflow-definitions/{key}", json={"steps": changed})
     assert version.status_code == 200, version.text
     assert client.post(f"/workflow-definitions/{key}/publish", json={"version": 2}).status_code == 200
+    preview = client.post(
+        f"/onboarding-requests/{checklist_id}/definition", json={"version": 2, "dry_run": True}
+    )
+    assert preview.status_code == 200, preview.text
+    assert preview.json()["changed"] == ["archive_mailbox", "recover_laptop"]
+    assert client.get(f"/onboarding-requests/{checklist_id}").json()["definition_version"] == 1
+    assert _ledger_states(checklist_id) == {"recover_laptop": "completed"}
+    assert calls == ["recover_laptop"]
+
     migrated = client.post(
         f"/onboarding-requests/{checklist_id}/definition", json={"version": 2, "dry_run": False}
     )

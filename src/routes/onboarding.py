@@ -202,11 +202,26 @@ def migrate_definition(
     removed = sorted(set(existing) - set(target_steps))
     changed = sorted(
         key for key in set(existing) & set(target_steps)
-        if (existing[key].step, existing[key].queue, existing[key].depends_on_json)
-        != (
+        if (
+            existing[key].step,
+            existing[key].queue,
+            existing[key].action or "none",
+            bool(existing[key].requires_approval),
+            json.loads(existing[key].depends_on_json or "[]"),
+            existing[key].join_mode or "all",
+            json.loads(existing[key].when_json or "[]"),
+            existing[key].sla_minutes,
+            existing[key].escalation_queue or None,
+        ) != (
             target_steps[key]["step"],
             target_steps[key]["queue"],
-            json.dumps(target_steps[key].get("depends_on", [])),
+            target_steps[key].get("action", "none"),
+            bool(target_steps[key].get("requires_approval", False)),
+            target_steps[key].get("depends_on", []),
+            target_steps[key].get("join", "all"),
+            target_steps[key].get("when", []),
+            target_steps[key].get("sla_minutes"),
+            target_steps[key].get("escalation_queue") or None,
         )
     )
     diff = {
