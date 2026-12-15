@@ -122,7 +122,10 @@ forensic and rollback review.
 ## Additional CI integrity checks
 
 Before the optional-column migration roundtrip, the rehearsal compares
-content digests of all nine selected tables, not only counts. A deliberately
+content digests of every public table (including newly introduced ledgers),
+requires matching table inventories, and compares PostgreSQL sequence metadata
+and persisted allocation positions. The post-migration reconciliation of the
+nine selected tables remains unchanged. A deliberately
 failing SQL transaction on the disposable restored server must exit nonzero
 and leave no probe table. The recovery artifact records both assertions and
 elapsed time separately. This is synthetic transaction and restoration
