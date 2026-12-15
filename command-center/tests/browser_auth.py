@@ -1,15 +1,61 @@
 """Protected browser journey using synthetic signed sessions, never live credentials."""
 import os
+import sys
+from pathlib import Path
 
 from playwright.sync_api import expect, sync_playwright
 
 from browser_smoke import wait_ready
 
 
+def seed_migration_requests():
+    """Seed only the disposable, isolated protected-browser CI database."""
+    expected = {
+        "FLOWOPS_DATABASE_URL": "sqlite:///data/console-auth-browser.db",
+        "FLOWOPS_ENVIRONMENT": "development",
+        "FLOWOPS_AUTH_REQUIRED": "true",
+        "FLOWOPS_UI_AUTH_REQUIRED": "true",
+        "FLOWOPS_ACTION_ADAPTER": "simulated",
+        "FLOWOPS_AI_ADAPTER": "simulated",
+        "FLOWOPS_AUTOMATION_ADAPTER": "simulated",
+        "FLOWOPS_API_URL": "http://127.0.0.1:8000",
+        "FLOWOPS_DEV_TENANT_KEY": "browser-test",
+    }
+    assert all(os.environ.get(key) == value for key, value in expected.items())
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    from src import db, definitions
+    from src.schemas import OnboardingRequestIn
+    from src.services.onboarding import _create_onboarding_request
+
+    with db.SessionLocal() as session:
+        for key in ("browser-test", "browser-other"):
+            if session.get(db.TenantRecord, key) is None:
+                session.add(db.TenantRecord(key=key, name=key))
+        session.flush()
+        key = "protected-browser-migration"
+        steps = [{"key": "manual_review", "step": "Review", "queue": "IT"}]
+        definitions.create_definition(session, key=key, name="Protected migration",
+                                      request_type="onboarding", steps=steps)
+        definitions.publish_version(session, key, 1)
+        definitions.create_version(session, key, [{**steps[0], "step": "Review updated"}])
+        definitions.publish_version(session, key, 2)
+        ids = []
+        for tenant in ("browser-test", "browser-other"):
+            request = _create_onboarding_request(OnboardingRequestIn(
+                request_type="onboarding", employee_name="Synthetic employee",
+                employee_email="synthetic@example.test", department="IT", requester_id=7,
+                definition_key=key, definition_version=1, tenant_key=tenant,
+            ), session, "synthetic-browser-fixture")
+            ids.append(request.id)
+        session.commit()
+    return ids
+
+
 def main():
     api = "http://127.0.0.1:8000"
     console = "http://127.0.0.1:8787"
     wait_ready(api + "/health")
+    own_id, foreign_id = seed_migration_requests()
     with sync_playwright() as p:
         browser = p.chromium.launch()
         context = browser.new_context()
@@ -56,6 +102,34 @@ def main():
             denied = page.request.post(console + "/api/flowops", data={"method": method, "path": path, "body": {}},
                                        headers={"X-FlowOps-Request": "1", "X-User-Role": "admin"})
             assert denied.status in (400, 403)
+        # Exercise migration under the protected proxy, not the development bypass.
+        own_path = f"/onboarding-requests/{own_id}/definition"
+        foreign_path = f"/onboarding-requests/{foreign_id}/definition"
+        for dry_run in (True, False):
+            body = {"version": 2, "dry_run": dry_run, "expected_from_version": 1}
+            direct = page.request.post(api + own_path, data=body)
+            assert direct.status == 403
+            denied = page.request.post(console + "/api/flowops", data={
+                "method": "POST", "path": foreign_path, "body": body,
+            }, headers={"X-FlowOps-Request": "1", "X-User-Role": "admin"})
+            denial = denied.json()
+            assert denial["ok"] is False and denial["status"] == 404
+            assert "data" not in denial
+        page.goto(console + f"/requests/{own_id}")
+        panel = page.get_by_role("region", name="Workflow definition migration")
+        expect(panel.get_by_text("Pinned definition: protected-browser-migration · Version 1")).to_be_visible()
+        panel.get_by_label("Target version").fill("2")
+        panel.get_by_role("button", name="Preview migration").click()
+        expect(panel.get_by_role("heading", name="Migration preview: v1 to v2")).to_be_focused()
+        panel.get_by_role("button", name="Apply migration").click()
+        page.get_by_role("dialog", name="Apply workflow migration?").get_by_role(
+            "button", name="Apply migration").click()
+        expect(panel.get_by_text("Pinned definition: protected-browser-migration · Version 2")).to_be_visible(timeout=15000)
+        from src import db
+        with db.SessionLocal() as session:
+            assert session.get(db.OnboardingRequestRecord, foreign_id).definition_version == 1
+            assert session.get(db.OnboardingRequestRecord, own_id).definition_version == 2
+        print("PROTECTED_MIGRATION_TENANT_FENCE_OK", flush=True)
         page.goto(console + "/workforce")
         expect(page.get_by_role("heading", name="Workforce browser access unavailable")).to_be_visible()
         print("WORKFORCE_PROTECTED_OPERATOR_DENIED", flush=True)
