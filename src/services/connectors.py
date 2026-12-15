@@ -1075,8 +1075,12 @@ def _fire_notify(
                 correlation_id=correlation,
             )
             return FiredAction(rule.id, rule.name, rule.action_type, str(error), ok=False)
+    fingerprint = event.fingerprint()
+    delivery_key = hashlib.sha256(f"trigger-notify:{rule.id}:{fingerprint}".encode()).hexdigest()
     payload = {
         "event": "trigger.fired",
+        "event_fingerprint": fingerprint,
+        "delivery_key": delivery_key,
         "rule_id": rule.id,
         "rule_name": rule.name,
         "source": event.source,

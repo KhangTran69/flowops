@@ -96,6 +96,12 @@ resume controls. Browser and proxy regressions require CI. Manual execution,
 completion and ChatOps parity remain open, along with production workforce
 identity and retirement acceptance.
 
+Trigger notification reconciliation now carries a stable receiver dedupe
+key and original normalized fingerprint. Claim and fenced completion audit
+records share that key; interrupted claims remain visible without an invented
+outcome. SQLite and PostgreSQL takeover regressions are added; actual provider
+receipt acceptance remains pending.
+
 ## Verified integration evidence — 2026-12-14
 
 - [PR #155, CI 49093163225](https://github.com/KhangTran69/flowops/actions/runs/49093163225) at `93c14c4`, [#156, CI 49093341333](https://github.com/KhangTran69/flowops/actions/runs/49093341333) at `92643f8`, and [#157, CI 49093439571](https://github.com/KhangTran69/flowops/actions/runs/49093439571) at `c559fb7` each passed all 14 jobs. The last coverage job recorded 999 passed, 94 skipped, 88.18% application coverage. These establish offline regression and isolated browser evidence, not protected staging or manual WCAG acceptance.
