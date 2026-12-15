@@ -1,14 +1,86 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { Play } from 'lucide-react'
 import { usePoll } from '../hooks/usePoll'
-import { fmtDate, mutate, progressOf } from '../lib/api'
+import { api, mutate, progressOf } from '../lib/api'
+import { useSession } from '../lib/session'
 import { DataState } from '../components/DataState'
 import { BackLink, PageHeader, ProgressBar } from '../components/Basics'
 import { StatusBadge } from '../components/StatusBadge'
 import { Confirm } from '../components/Confirm'
 
-import type { OnboardingRequest, WorkflowRun } from '../lib/contracts'
+import type { DefinitionMigration, OnboardingRequest, WorkflowRun } from '../lib/contracts'
+
+
+function MigrationPanel({ request, reload }: { request: OnboardingRequest; reload: () => void }) {
+  const { role, configured } = useSession()
+  const [target, setTarget] = useState('')
+  const [preview, setPreview] = useState<DefinitionMigration | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [open, setOpen] = useState(false)
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+  const errorRef = useRef<HTMLParagraphElement>(null)
+  const resultRef = useRef<HTMLHeadingElement>(null)
+  useEffect(() => { if (error && !open) errorRef.current?.focus() }, [error, open])
+  useEffect(() => { if (preview) resultRef.current?.focus() }, [preview])
+  const version = Number(target)
+  const current = request.definition_version
+  const allowed = configured && (role === 'admin' || role === 'operator')
+  const valid = current !== null && Number.isSafeInteger(version) && version > 0 && version !== current
+  const ready = allowed && valid && preview?.from_version === current && preview?.to_version === version && preview.dry_run
+  const path = `/onboarding-requests/${request.id}/definition`
+  async function inspect() {
+    if (!allowed || !valid || busy) return
+    setBusy(true); setError(''); setNotice(''); setPreview(null)
+    try {
+      const r = await api<DefinitionMigration>('POST', path, { body: { version, dry_run: true, expected_from_version: current } })
+      if (!r.ok || !r.data || !r.data.dry_run || r.data.from_version !== current || r.data.to_version !== version) {
+        setError(r.error || 'The preview did not match the requested migration. Refresh and try again.')
+        reload()
+        return
+      }
+      setPreview(r.data)
+    } finally { setBusy(false) }
+  }
+  async function apply() {
+    if (!ready || busy) return
+    setBusy(true); setError(''); setNotice('')
+    try {
+      const r = await api<DefinitionMigration>('POST', path, { body: { version, dry_run: false, expected_from_version: current } })
+      if (r.ok && r.data && !r.data.dry_run && r.data.from_version === current && r.data.to_version === version) {
+        setNotice('Migration applied. Refreshing the pinned version.')
+      } else {
+        setError(r.error || 'Migration outcome could not be confirmed. Refresh and preview again before retrying.')
+      }
+      setPreview(null); setOpen(false); reload()
+    } finally { setBusy(false) }
+  }
+  if (!request.definition_key) return null
+  return <section className="card mt-5 p-4" aria-label="Workflow definition migration" aria-busy={busy}>
+    <h2 className="mb-2 font-semibold">Workflow definition migration</h2>
+    <p className="mb-3">Pinned definition: {request.definition_key} · Version {current ?? 'unknown'}</p>
+    {allowed && current !== null && <>
+      <p className="muted mb-3 text-sm">Preview a target version before applying. FlowOps checks whether the version is published and whether the migration is permitted when you apply it.</p>
+      <div className="flex flex-wrap items-end gap-2">
+        <label><span className="label">Target version</span><input className="input" type="number" min={1} step={1} value={target} disabled={busy} onChange={e => { setTarget(e.target.value); setPreview(null); setError(''); setNotice('') }} /></label>
+        <button className="btn" onClick={inspect} disabled={!valid || busy}>Preview migration</button>
+      </div>
+      {preview && <div className="mt-4">
+        <h3 ref={resultRef} tabIndex={-1} className="font-medium">Migration preview: v{preview.from_version} to v{preview.to_version}</h3>
+        <dl className="mt-2 grid gap-3 sm:grid-cols-3">
+          {([['Added', preview.added], ['Removed', preview.removed], ['Changed', preview.changed]] as const).map(([label, items]) => <div key={label}><dt className="label">{label}</dt><dd className="break-words">{items.join(', ') || 'None'}</dd></div>)}
+        </dl>
+        <h4 className="mt-3 font-medium">Current step statuses</h4>
+        <ul className="mt-1 text-sm">{Object.entries(preview.statuses).map(([key, status]) => <li key={key} className="break-words">{key}: {status}</li>)}</ul>
+        <button className="btn btn-primary mt-4" disabled={!ready || busy} onClick={() => setOpen(true)}>Apply migration</button>
+      </div>}
+      {error && <p ref={errorRef} tabIndex={-1} role="alert" className="mt-3 break-words text-sm">{error}</p>}
+      {notice && <p role="status" className="mt-3 text-sm">{notice}</p>}
+      <Confirm open={open} onOpenChange={setOpen} title="Apply workflow migration?" description={`Move this request from version ${current} to ${version}. Existing execution safeguards still apply.`} confirmLabel="Apply migration" busy={busy} confirmDisabled={!ready} onConfirm={apply} />
+    </>}
+  </section>
+}
 
 export default function RequestDetail() {
   const { id } = useParams()
@@ -35,6 +107,7 @@ export default function RequestDetail() {
             </DataState>}
         </section>
       </div>
+      {request.data && String(request.data.id) === id && !request.error && <MigrationPanel key={`${request.data.id}:${request.data.definition_version}`} request={request.data} reload={request.reload} />}
     </DataState>
     <Confirm open={open} onOpenChange={setOpen} title="Start workflow run?" description="The DAG scheduler will run ready steps and stop at approval gates." confirmLabel="Start run" busy={busy} onConfirm={start} />
   </>
