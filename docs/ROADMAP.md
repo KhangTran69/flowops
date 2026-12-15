@@ -44,6 +44,12 @@ work lands. It is the source of truth for *what is next*; the
   exports, and separately authorized public deployment respectively.
   Synthetic tests and authoring artifacts do not close those gates.
 
+
+The combined candidate additionally incorporates #168's public-table and
+sequence reconciliation before migration replay and partial-scrape / failed-job
+Prometheus alert tests. These are pending exact-revision CI and do not establish
+protected staging recovery or external alert delivery.
+
 ## Verified integration evidence — 2026-12-14
 
 - [PR #155, CI 49093163225](https://github.com/KhangTran69/flowops/actions/runs/49093163225) at `93c14c4`, [#156, CI 49093341333](https://github.com/KhangTran69/flowops/actions/runs/49093341333) at `92643f8`, and [#157, CI 49093439571](https://github.com/KhangTran69/flowops/actions/runs/49093439571) at `c559fb7` each passed all 14 jobs. The last coverage job recorded 999 passed, 94 skipped, 88.18% application coverage. These establish offline regression and isolated browser evidence, not protected staging or manual WCAG acceptance.
