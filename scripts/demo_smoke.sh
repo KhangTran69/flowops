@@ -23,11 +23,15 @@ from urllib.parse import urlsplit
 try:
     value = sys.argv[1]
     parsed = urlsplit(value)
-    assert value.isascii() and all(32 < ord(c) < 127 and c != chr(92) for c in value)
-    assert parsed.scheme in {"http", "https"} and parsed.hostname in {"localhost", "127.0.0.1", "::1"}
-    assert parsed.username is None and parsed.password is None
-    assert parsed.path in {"", "/"} and not parsed.query and not parsed.fragment and parsed.port != 0
-except (AssertionError, ValueError):
+    valid = (
+        value.isascii() and all(32 < ord(c) < 127 and c != chr(92) for c in value)
+        and parsed.scheme in {"http", "https"} and parsed.hostname in {"localhost", "127.0.0.1", "::1"}
+        and parsed.username is None and parsed.password is None
+        and parsed.path in {"", "/"} and not parsed.query and not parsed.fragment and parsed.port != 0
+    )
+    if not valid:
+        raise ValueError("Not a loopback origin")
+except ValueError:
     sys.exit(2)
 PY
 then

@@ -27,6 +27,7 @@ from sqlalchemy import String, cast, func, select, text
 from sqlalchemy.orm import Session
 
 from src import (
+    build_info,
     db,
     idempotency,
     jobs,
@@ -258,6 +259,16 @@ def ready() -> dict:
     except Exception as error:  # pragma: no cover - exercised by deployment
         raise HTTPException(status_code=503, detail="Database is not ready.") from error
     return {"status": "ready", "database": "ok"}
+
+
+@app.get("/build-info", include_in_schema=False)
+def build_revision() -> JSONResponse:
+    """Report packaged build metadata, never runtime identity or configuration."""
+    revision = build_info.read_revision()
+    return JSONResponse(
+        {"component": "api", "revision": revision},
+        status_code=200 if revision else 503, headers={"Cache-Control": "no-store"},
+    )
 
 
 @app.get("/metrics", include_in_schema=False)

@@ -84,6 +84,7 @@ def test_validated_release_runs_single_migration(monkeypatch, release_env):
     calls = []
     monkeypatch.setenv("FLOWOPS_DATABASE_URL", release_env["FLOWOPS_DATABASE_URL"])
     monkeypatch.setattr(release_preflight, "validate_release", lambda _: None)
+    monkeypatch.setattr(release_preflight.build_info, "read_revision", lambda: "a" * 40)
     monkeypatch.setattr(release_preflight, "migrate_once", calls.append)
     release_preflight.main()
     assert calls == [release_env["FLOWOPS_DATABASE_URL"]]
@@ -151,3 +152,13 @@ def test_local_rehearsal_flags_prevent_migration_before_database_access(monkeypa
     monkeypatch.setattr(release_preflight, "migrate_once", unexpected)
     with pytest.raises(ValueError):
         release_preflight.main()
+
+
+def test_missing_packaged_revision_prevents_release_migration(monkeypatch):
+    monkeypatch.setattr(release_preflight, "validate_release", lambda _: None)
+    monkeypatch.setattr(release_preflight.build_info, "read_revision", lambda: None)
+    monkeypatch.setattr(release_preflight, "migrate_once", lambda _: pytest.fail("Migration started without revision"))
+    monkeypatch.setattr(release_preflight, "_migrate_locked", lambda _: pytest.fail("Child started without revision"))
+    for locked in (False, True):
+        with pytest.raises(ValueError, match="packaged build revision"):
+            release_preflight.main(locked=locked)

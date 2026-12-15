@@ -359,10 +359,11 @@ React runs, approval journey and analytics in the operator context. It then
 requires a different verified global administrator in a new context for the
 definitions screenshot alone. Both contexts check the route and visible content. It does not start workflows or make changes.
 A failed check produces no new accepted manifest; no page content, identity
-subject or credential is logged. The manifest records hashes and the
-operator-supplied revision, not independent deployment attestation. Verify
-the real deployed revision separately and review each screenshot for synthetic
-data before publishing. Local previews are not deployed evidence.
+subject or credential is logged. The manifest records hashes, the operator-supplied expected revision, and
+matching packaged API and React build revision responses before and after
+capture. A missing or mixed revision fails closed. The build marker is not
+cryptographic image attestation: independently verify provider image digests
+and review each screenshot for synthetic data before publishing. Local previews are not deployed evidence.
 
 CI additionally exercises the complete React screenshot pack against a fresh loopback-only simulated database. That local artifact check is not deployed evidence.
 

@@ -12,7 +12,7 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError
 
-from src import ui_session, web
+from src import build_info, ui_session, web
 from src.auth import validate_auth_configuration
 from src.deps import validate_webhook_configuration, validate_workforce_integration_configuration
 
@@ -119,6 +119,8 @@ def _migrate_locked(database_url: str) -> None:
 def main(*, locked: bool = False) -> None:
     environ = dict(os.environ)
     validate_release(environ)
+    if not build_info.read_revision():
+        raise ValueError("Protected release requires packaged build revision metadata.")
     if locked:
         _migrate_locked(environ["FLOWOPS_DATABASE_URL"])
     else:

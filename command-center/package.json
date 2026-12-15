@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "concurrently -k \"node --env-file-if-exists=.env server/index.mjs\" \"vite\"",
-    "build": "tsc -b && vite build",
+    "build": "tsc -b && vite build && node server/write-build-revision.mjs",
     "start": "node --env-file-if-exists=.env server/index.mjs",
     "preview": "vite preview"
   },

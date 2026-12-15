@@ -146,3 +146,31 @@ def test_protected_proxy_denial_requires_redacted_error_envelope():
     ):
         with pytest.raises(ValueError, match="denial"):
             capture.verify_proxy_denial(response, (403,))
+
+
+def test_packaged_revision_probe_checks_both_artifacts_without_redirects():
+    revision = "a" * 40
+    probe = _ProbeRequest([
+        _ProbeResponse(200, {"component": "api", "revision": revision}),
+        _ProbeResponse(200, {"component": "console", "revision": revision}),
+    ])
+    assert capture.verify_packaged_revisions(probe, "https://app.example.test", "https://console.example.test", revision) == {
+        "api": revision, "console": revision,
+    }
+    assert [url for url, _ in probe.calls] == [
+        "https://app.example.test/build-info", "https://console.example.test/api/build-info",
+    ]
+    assert all(kwargs["max_redirects"] == 0 for _, kwargs in probe.calls)
+
+
+@pytest.mark.parametrize("response", [
+    _ProbeResponse(503, {"component": "console", "revision": None}),
+    _ProbeResponse(302),
+    _ProbeResponse(200, {"component": "console", "revision": "b" * 40}),
+    _ProbeResponse(200, {"component": "api", "revision": "a" * 40}),
+])
+def test_packaged_revision_probe_rejects_mixed_or_unavailable_build(response):
+    revision = "a" * 40
+    probe = _ProbeRequest([_ProbeResponse(200, {"component": "api", "revision": revision}), response])
+    with pytest.raises(ValueError):
+        capture.verify_packaged_revisions(probe, "https://app.example.test", "https://console.example.test", revision)

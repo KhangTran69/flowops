@@ -16,7 +16,7 @@ SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "demo_smoke.sh"
 ])
 def test_demo_rejects_remote_or_ambiguous_origin_before_network(url):
     result = subprocess.run(
-        ["bash", str(SCRIPT)], env={**os.environ, "FLOWOPS_DEMO_URL": url},
+        ["bash", str(SCRIPT)], env={**os.environ, "FLOWOPS_DEMO_URL": url, "PYTHONOPTIMIZE": "1"},
         capture_output=True, text=True, timeout=5, check=False,
     )
     assert result.returncode == 2

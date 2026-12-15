@@ -1,6 +1,7 @@
 import express from 'express'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { readRevision } from './build-revision.mjs'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const DIST = path.resolve(__dirname, '..', 'dist')
@@ -121,6 +122,12 @@ function friendly(status, detail, retryAfter) {
   const d = detailMessage(detail)
   return d ? `${base} ${d}` : base
 }
+
+app.get('/api/build-info', (_req, res) => {
+  res.set('Cache-Control', 'no-store')
+  const revision = readRevision(DIST)
+  return res.status(revision ? 200 : 503).json({ component: 'console', revision })
+})
 
 app.get('/api/session', async (req, res) => {
   res.set('Cache-Control', 'no-store')
