@@ -66,6 +66,30 @@ regressions require CI; this does not release workforce browser access.
   Entra, manual WCAG, representative staging, durable external alert receipt,
   and public deployment are not established by these changes.
 
+
+- The durable alert candidate adds migration 0019, a private authenticated
+  Alertmanager intake and receiver inbox, a persisted bounded retry budget,
+  fenced concurrent claims, immutable event IDs, strict acknowledgment checks,
+  explicit operator requeue and a separate escalation signal. Offline and
+  PostgreSQL tests exercise lost acknowledgment, duplicate receipt, stale owner,
+  interruption, retry exhaustion and recovery; CI evidence remains pending.
+  Actual protected alert delivery, independent on-call escalation and production
+  deployment remain gated. See [durable alerts](runbooks/durable-alerts.md).
+
+
+The guided demo mutation path now rejects non-loopback origins before network
+access and requires an explicit disposable-stack opt-in for the six-stop
+journey. Local bearer and signing credentials are no longer passed as command
+arguments. This is a release safety improvement; deployed demo acceptance
+remains open.
+
+
+The deployment candidate now packages API and React build revision metadata,
+requires a valid packaged marker before protected Fly migrations, and checks
+both served revisions before and after protected screenshot capture. CI
+checks markers against the actual checkout. This is build verification, not
+independent provider image attestation or deployed acceptance.
+
 ## Verified integration evidence — 2026-12-14
 
 - [PR #155, CI 49093163225](https://github.com/KhangTran69/flowops/actions/runs/49093163225) at `93c14c4`, [#156, CI 49093341333](https://github.com/KhangTran69/flowops/actions/runs/49093341333) at `92643f8`, and [#157, CI 49093439571](https://github.com/KhangTran69/flowops/actions/runs/49093439571) at `c559fb7` each passed all 14 jobs. The last coverage job recorded 999 passed, 94 skipped, 88.18% application coverage. These establish offline regression and isolated browser evidence, not protected staging or manual WCAG acceptance.

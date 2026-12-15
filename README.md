@@ -56,7 +56,7 @@ rule; an HR webhook fires a trigger that creates a versioned DAG run; a
 durable worker executes steps while approval-gated steps wait for an
 operator; a breached SLA re-queues a step to the escalation queue and
 notifies; every one of those actions lands in the audit trail and the
-analytics. Run it yourself with `./scripts/demo_smoke.sh --journey`
+analytics. Run it yourself with `FLOWOPS_DISPOSABLE_DEMO=1 ./scripts/demo_smoke.sh --journey`
 (see [docs/portfolio-demo.md](docs/portfolio-demo.md)).
 
 ## What is implemented

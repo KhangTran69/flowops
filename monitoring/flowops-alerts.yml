@@ -37,6 +37,13 @@ groups:
           severity: warning
         annotations:
           summary: "Active workforce automation requires reconciliation"
+      - alert: FlowOpsAlertRelayAttention
+        expr: max(flowops_alert_deliveries{status="escalated"}) > 0
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Durable alert handoff requires independent operator reconciliation"
       - alert: FlowOpsHighHttpErrorRate
         expr: |
           (sum(rate(flowops_http_requests_total{status=~"5.."}[5m]))

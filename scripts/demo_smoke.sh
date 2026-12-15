@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
+umask 077
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BASE_URL="${FLOWOPS_DEMO_URL:-http://127.0.0.1:8000}"
 KEY="portfolio-demo-9001"
-TMP_DIR="$(mktemp -d)"
 TENANT_A_PID=""
 TENANT_B_PID=""
 JOURNEY=0
@@ -14,6 +14,36 @@ for arg in "$@"; do
     *) echo "Unknown argument: $arg" >&2; exit 2 ;;
   esac
 done
+
+# The original guided demo is a mutating, synthetic local rehearsal. Do not
+# treat a remote deployment URL or a bearer token as authorization to write.
+if ! python3 - "$BASE_URL" <<'PY'
+import sys
+from urllib.parse import urlsplit
+try:
+    value = sys.argv[1]
+    parsed = urlsplit(value)
+    valid = (
+        value.isascii() and all(32 < ord(c) < 127 and c != chr(92) for c in value)
+        and parsed.scheme in {"http", "https"} and parsed.hostname in {"localhost", "127.0.0.1", "::1"}
+        and parsed.username is None and parsed.password is None
+        and parsed.path in {"", "/"} and not parsed.query and not parsed.fragment and parsed.port != 0
+    )
+    if not valid:
+        raise ValueError("Not a loopback origin")
+except ValueError:
+    sys.exit(2)
+PY
+then
+  echo "The mutating demo requires an explicit local loopback origin." >&2
+  exit 2
+fi
+BASE_URL="${BASE_URL%/}"
+if [[ "$JOURNEY" == 1 && "${FLOWOPS_DISPOSABLE_DEMO:-0}" != 1 ]]; then
+  echo "The guided journey requires FLOWOPS_DISPOSABLE_DEMO=1 and a disposable synthetic stack." >&2
+  exit 2
+fi
+TMP_DIR="$(mktemp -d)"
 
 cleanup() {
   local pid
@@ -47,17 +77,21 @@ wait_ready() {
   return 1
 }
 
-# Auth headers for stacks that run with FLOWOPS_AUTH_REQUIRED=true. The local
-# compose demo stack has auth off; the deployed demo takes FLOWOPS_DEMO_TOKEN.
+# Optional local synthetic credentials. Keep them out of process arguments.
 AUTH=()
 if [[ -n "${FLOWOPS_DEMO_TOKEN:-}" ]]; then
-  AUTH=(-H "Authorization: Bearer ${FLOWOPS_DEMO_TOKEN}")
+  if [[ ! "$FLOWOPS_DEMO_TOKEN" =~ ^[A-Za-z0-9._~+/=-]+$ ]]; then
+    echo "Invalid local demo bearer credential." >&2
+    exit 2
+  fi
+  printf 'Authorization: Bearer %s\n' "$FLOWOPS_DEMO_TOKEN" > "${TMP_DIR}/auth.headers"
+  AUTH=(-H "@${TMP_DIR}/auth.headers")
 fi
 
 api() {
   local method="$1" path="$2"; shift 2
   # ${AUTH[@]+...} guards the empty-array case on macOS bash 3.2 with set -u.
-  curl --fail --silent --show-error -X "$method" ${AUTH[@]+"${AUTH[@]}"} "$@" "${BASE_URL}${path}"
+  curl --fail --silent --show-error --max-time 20 -X "$method" ${AUTH[@]+"${AUTH[@]}"} "$@" "${BASE_URL}${path}"
 }
 
 # poll_for <description> <max-seconds> <command...> — retry a check every 2 s
@@ -83,22 +117,20 @@ echo "  ok: ${health}"
 
 echo "Submitting and replaying an urgent network ticket"
 payload='{"userId":7,"id":9001,"title":"VPN outage - all users cannot work","completed":false}'
-curl --fail --silent --show-error \
+api POST "/tickets" \
   -D "${TMP_DIR}/first.headers" \
   -H 'Content-Type: application/json' \
   -H "Idempotency-Key: ${KEY}" \
-  -d "$payload" \
-  "${BASE_URL}/tickets" > "${TMP_DIR}/first.json"
+  -d "$payload" > "${TMP_DIR}/first.json"
 grep -q '"priority":"urgent"' "${TMP_DIR}/first.json"
 grep -q '"queue":"it-network"' "${TMP_DIR}/first.json"
 echo "  routing: urgent / it-network"
 
-curl --fail --silent --show-error \
+api POST "/tickets" \
   -D "${TMP_DIR}/replay.headers" \
   -H 'Content-Type: application/json' \
   -H "Idempotency-Key: ${KEY}" \
-  -d "$payload" \
-  "${BASE_URL}/tickets" > "${TMP_DIR}/replay.json"
+  -d "$payload" > "${TMP_DIR}/replay.json"
 grep -qi '^idempotency-replayed: true' "${TMP_DIR}/replay.headers"
 echo "  replay: idempotency-replayed: true"
 
@@ -112,6 +144,8 @@ if [[ "$JOURNEY" == 0 ]]; then
   while [[ "$port_a" == "$port_b" ]]; do port_b="$(allocate_port)"; done
   token_a="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
   token_b="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
+  printf 'Authorization: Bearer %s\n' "$token_a" > "${TMP_DIR}/tenant-a.headers"
+  printf 'Authorization: Bearer %s\n' "$token_b" > "${TMP_DIR}/tenant-b.headers"
   db_url="sqlite:///${TMP_DIR}/tenant-demo.db"
 
   (
@@ -135,15 +169,15 @@ if [[ "$JOURNEY" == 0 ]]; then
 
   tenant_payload='{"userId":77,"id":91001,"title":"Tenant A demo ticket","completed":false}'
   curl --fail --silent --show-error -H 'Content-Type: application/json' \
-    -H "Authorization: Bearer ${token_a}" -d "$tenant_payload" \
+    -H "@${TMP_DIR}/tenant-a.headers" -d "$tenant_payload" \
     "${url_a}/tickets" > "${TMP_DIR}/tenant-ticket.json"
   ticket_id="$(python -c 'import json,sys; print(json.load(open(sys.argv[1]))["ticket_id"])' "${TMP_DIR}/tenant-ticket.json")"
-  curl --fail --silent --show-error -H "Authorization: Bearer ${token_a}" \
+  curl --fail --silent --show-error -H "@${TMP_DIR}/tenant-a.headers" \
     "${url_a}/tickets/${ticket_id}" > "${TMP_DIR}/tenant-before.json"
   tenant_b_status="$(curl --silent --output /dev/null --write-out '%{http_code}' \
-    -H "Authorization: Bearer ${token_b}" "${url_b}/tickets/${ticket_id}")"
+    -H "@${TMP_DIR}/tenant-b.headers" "${url_b}/tickets/${ticket_id}")"
   [[ "$tenant_b_status" == 404 ]]
-  curl --fail --silent --show-error -H "Authorization: Bearer ${token_a}" \
+  curl --fail --silent --show-error -H "@${TMP_DIR}/tenant-a.headers" \
     "${url_a}/tickets/${ticket_id}" > "${TMP_DIR}/tenant-after.json"
   cmp -s "${TMP_DIR}/tenant-before.json" "${TMP_DIR}/tenant-after.json"
   echo "Tenant boundary: Tenant B HTTP ${tenant_b_status} for Tenant A ticket ${ticket_id}; Tenant A read unchanged."
@@ -249,16 +283,18 @@ print(json.dumps({
 PY
 )"
   webhook_ts="$(date +%s)"
-  signature="$(python3 - "$secret" "$webhook_ts" "$body" <<'PY'
+  signature="$(printf '%s' "$secret" | python3 -c '
 import hashlib, hmac, sys
-secret, ts, body = sys.argv[1], sys.argv[2], sys.argv[3]
-print("sha256=" + hmac.new(secret.encode(), f"{ts}.".encode() + body.encode(), hashlib.sha256).hexdigest())
-PY
-)"
+secret = sys.stdin.buffer.read()
+ts, body = sys.argv[1:]
+print("sha256=" + hmac.new(secret, f"{ts}.".encode() + body.encode(), hashlib.sha256).hexdigest())
+' "$webhook_ts" "$body")"
+  unset secret
+  printf 'X-FlowOps-Signature: %s\n' "$signature" > "${TMP_DIR}/signature.headers"
   JOURNEY_DELIVERY_ID="$(api POST "/webhooks/triggers/demo-new-hire" \
     -H 'Content-Type: application/json' \
     -H "X-FlowOps-Timestamp: ${webhook_ts}" \
-    -H "X-FlowOps-Signature: ${signature}" \
+    -H "@${TMP_DIR}/signature.headers" \
     -d "$body" | python3 -c 'import json,sys; r=json.load(sys.stdin); assert r["status"] == "queued"; print(r["delivery_id"])' )"
   echo "   delivery accepted and queued (event journey-${TS})"
   poll_for "the triggered onboarding request" 60 triggered_request_id

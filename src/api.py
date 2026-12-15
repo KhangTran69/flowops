@@ -27,6 +27,7 @@ from sqlalchemy import String, cast, func, select, text
 from sqlalchemy.orm import Session
 
 from src import (
+    build_info,
     db,
     idempotency,
     jobs,
@@ -260,6 +261,16 @@ def ready() -> dict:
     return {"status": "ready", "database": "ok"}
 
 
+@app.get("/build-info", include_in_schema=False)
+def build_revision() -> JSONResponse:
+    """Report packaged build metadata, never runtime identity or configuration."""
+    revision = build_info.read_revision()
+    return JSONResponse(
+        {"component": "api", "revision": revision},
+        status_code=200 if revision else 503, headers={"Cache-Control": "no-store"},
+    )
+
+
 @app.get("/metrics", include_in_schema=False)
 def metrics_endpoint(
     actor: Actor = Depends(_global_admin_actor),
@@ -380,6 +391,15 @@ def metrics_endpoint(
         f'flowops_workforce_automation_attention{{kind="failed"}} {failed_workforce}',
         f'flowops_workforce_automation_attention{{kind="callback_overdue"}} {overdue_callbacks}',
     ])
+    alert_rows = dict(session.execute(
+        select(db.AlertDeliveryRecord.status, func.count()).group_by(db.AlertDeliveryRecord.status)
+    ).all())
+    lines.extend([
+        "# HELP flowops_alert_deliveries Durable alert handoffs by current state",
+        "# TYPE flowops_alert_deliveries gauge",
+    ])
+    for state in ("pending", "delivered", "escalated"):
+        lines.append(f'flowops_alert_deliveries{{status="{state}"}} {alert_rows.get(state, 0)}')
     triage_counts, apply_counts, provider_errors = metrics.snapshot_ai()
     lines.extend(
         [

@@ -242,3 +242,23 @@ tests:
       - eval_time: 9m
         alertname: FlowOpsWorkforceAutomationAttention
         exp_alerts: []
+  - interval: 1m
+    input_series:
+      - series: 'flowops_alert_deliveries{status="escalated",instance="a"}'
+        values: '0 1 1 1 0'
+      - series: 'flowops_alert_deliveries{status="escalated",instance="b"}'
+        values: '0 1 1 1 0'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: FlowOpsAlertRelayAttention
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: FlowOpsAlertRelayAttention
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "Durable alert handoff requires independent operator reconciliation"
+      - eval_time: 4m
+        alertname: FlowOpsAlertRelayAttention
+        exp_alerts: []

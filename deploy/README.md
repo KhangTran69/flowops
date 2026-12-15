@@ -170,3 +170,32 @@ A disconnected database session cannot leave a separate migration connection
 running under a lost lock. The disposable regression suite checks contention
 and release on a simulated migration interruption. Real protected release
 acceptance remains separate.
+
+The optional durable alert relay and receiver are separate private services
+with separate custody databases and credentials. They are not included in the
+public demo's default processes; use the [alert runbook](../docs/runbooks/durable-alerts.md)
+for authorized setup. Migration 0019 refuses destructive downgrade when either
+ledger has rows: retain custody or restore a verified backup under approval.
+
+The mutating guided demo smoke script requires a loopback origin and explicit
+`FLOWOPS_DISPOSABLE_DEMO=1`. Do not run it on a protected deployment. Use the
+read-only deployed verification procedure and preserve the previous image
+and custody database backup before any separately approved rollout.
+
+### Package and verify the approved revision
+
+Build from the reviewed clean checkout. Supply the full checked-out revision
+as `FLOWOPS_BUILD_REVISION` to the Docker build (`--build-arg`) and to
+`npm run build` in `command-center`. The API marker is root-owned in the image;
+the console marker is packaged in its generated `dist` directory. The Fly
+release preflight now refuses to migrate without a valid packaged revision.
+For an authorized Fly rollout, pass `--build-arg FLOWOPS_BUILD_REVISION=<full reviewed SHA>`
+to the deployment command. For Compose, export the same build variable before
+building the protected app. Do not substitute a runtime environment variable
+for the packaged marker. Verify the actual provider image digest and retain
+the previous image and backup for rollback. Both `/build-info` and
+`/api/build-info` report the packaged revision with no-store; the protected
+screenshot procedure checks both before and after capture. Unmarked local
+builds remain valid for development and return 503 for provenance queries.
+This does not itself authorize a deployment or attest that the build argument
+was supplied from a clean checkout.

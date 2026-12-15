@@ -306,3 +306,10 @@ unchanged. Prometheus uses max across replicas for shared state, warns on
 persistent failed receipts or active workforce failures/overdue callbacks,
 and clears alerts after the state is reconciled. These rules do not deliver
 alerts to an external durable receiver or authorize production monitoring.
+
+The opt-in [durable alert relay](runbooks/durable-alerts.md) persists custody
+before acknowledging Alertmanager and requires an exact receiver receipt before
+marking delivery complete. The `FlowOpsAlertRelayAttention` rule must route to
+an independent on-call channel, never the relay it monitors. The standard demo
+still does not configure external delivery. CI tests are proposed evidence;
+protected remote acceptance and human escalation remain open.
