@@ -91,8 +91,8 @@ checks markers against the actual checkout. This is build verification, not
 independent provider image attestation or deployed acceptance.
 
 The request-detail parity candidate adds typed checklist and action-attempt
-history, pre-run approval using the existing operator API, and failed-run
-resume controls. Browser and proxy regressions require CI. The proxy's fixed pre-run constraint is checked under the request lock so it
+history and pre-run approval using the existing operator API. Run control
+visibility now matches the backend's actual terminal-state semantics. Browser and proxy regressions require CI. The proxy's fixed pre-run constraint is checked under the request lock so it
 cannot become an alternate run-time approval path. Manual execution,
 completion and ChatOps parity remain open, along with production workforce
 identity and retirement acceptance.

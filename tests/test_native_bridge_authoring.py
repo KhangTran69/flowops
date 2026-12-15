@@ -31,7 +31,10 @@ def test_power_automate_definition_uses_shared_input_and_managed_http_action():
     assert action["runtimeConfiguration"]["secureData"]["properties"] == ["inputs", "outputs"]
     branches = configuration["actions"]["Check_HTTP"]
     assert branches["actions"]["Invalid_receipt"]["inputs"]["statusCode"] == 503
-    assert branches["actions"]["Validate_receipt"]["actions"]["Accepted"]["inputs"]["statusCode"] == 202
+    accepted = branches["actions"]["Validate_receipt"]["actions"]["Accepted"]["inputs"]
+    assert accepted["statusCode"] == 202
+    assert accepted["body"] == "@body('Parse_receipt')"
+    assert branches["actions"]["Parse_receipt"]["inputs"]["schema"]["additionalProperties"] is False
     queued = branches["actions"]["Validate_receipt"]["expression"]["and"][1]["or"][0]["and"]
     assert {"equals": ["@contains(body('Parse_receipt'), 'delivery_status')", False]} in queued
 
@@ -62,6 +65,8 @@ def test_rewst_native_webhook_envelope_preserves_original_body(body, expected):
 
 @pytest.mark.parametrize(("result", "expected"), [
     ({"status_code": 200, "data": {"status": "queued", "delivery_id": 7}}, True),
+    ({"status_code": 200, "data": {"status": "queued", "delivery_id": 7, "unexpected": "value"}}, False),
+    ({"status_code": 200, "data": {"status": "replayed", "delivery_id": 7, "delivery_status": "succeeded", "unexpected": True}}, False),
     ({"status_code": 200, "data": {"status": "queued", "delivery_id": 7, "delivery_status": "failed"}}, False),
     ({"status_code": 200, "data": {"status": "queued", "delivery_id": 7, "delivery_status": None}}, False),
     ({"status_code": 200, "data": {"status": "replayed", "delivery_id": 7, "delivery_status": "succeeded"}}, True),

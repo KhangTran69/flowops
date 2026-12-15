@@ -176,7 +176,8 @@
                     "delivery_status": {
                       "type": "string"
                     }
-                  }
+                  },
+                  "additionalProperties": false
                 }
               },
               "runtimeConfiguration": {
@@ -252,10 +253,7 @@
                   "kind": "Http",
                   "inputs": {
                     "statusCode": 202,
-                    "body": {
-                      "status": "@body('Parse_receipt')?['status']",
-                      "delivery_id": "@body('Parse_receipt')?['delivery_id']"
-                    }
+                    "body": "@body('Parse_receipt')"
                   },
                   "runtimeConfiguration": {
                     "secureData": {

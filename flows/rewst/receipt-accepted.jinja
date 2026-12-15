@@ -2,5 +2,6 @@
 {{- RESULT is mapping and RESULT.status_code is defined and RESULT.status_code is integer and RESULT.status_code == 200
     and receipt is mapping and receipt.delivery_id is defined and receipt.delivery_id is integer
     and receipt.delivery_id > 0 and receipt.status is defined
-    and ((receipt.status == 'queued' and receipt.delivery_status is not defined) or (receipt.status == 'replayed'
-         and receipt.delivery_status is defined and receipt.delivery_status in ['queued', 'received', 'succeeded'])) -}}
+    and ((receipt.status == 'queued' and receipt.keys() | list | sort == ['delivery_id', 'status'])
+         or (receipt.status == 'replayed' and receipt.keys() | list | sort == ['delivery_id', 'delivery_status', 'status']
+         and receipt.delivery_status in ['queued', 'received', 'succeeded'])) -}}

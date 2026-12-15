@@ -22,8 +22,8 @@ export default function RunDetail() {
   const events = run?.events || []
   const canControl = configured && role !== 'viewer' && String(run?.id) === id && !error
   const canPause = canControl && run?.status === 'running'
-  const canResume = canControl && ['paused', 'failed'].includes(run?.status ?? '')
-  const canCancel = canControl && ['running', 'paused', 'failed', 'pending'].includes(run?.status ?? '')
+  const canResume = canControl && run?.status === 'paused'
+  const canCancel = canControl && ['running', 'paused', 'pending'].includes(run?.status ?? '')
   const retry = useRef<{ operation: string; key: string } | null>(null)
   const permitted = confirm === 'pause' ? canPause : confirm === 'resume' ? canResume : confirm === 'cancel' ? canCancel : false
   useEffect(() => { if (!permitted && !busy) setConfirm(null) }, [permitted, busy, id])
@@ -46,7 +46,9 @@ export default function RunDetail() {
           {canResume && <button className="btn" onClick={() => setConfirm('resume')}><Play size={14} /> Resume</button>}
           {canPause && <button className="btn" onClick={() => setConfirm('pause')}><Pause size={14} /> Pause</button>}
           {canCancel && <button className="btn btn-danger" onClick={() => setConfirm('cancel')}><Square size={14} /> Cancel</button>}
+          {run?.status === 'failed' && <Link className="btn" to="/jobs">Review workflow jobs</Link>}
         </div>
+        {run?.status === 'failed' && <p className="muted mt-3 text-sm">This run is terminal. Inspect step attempts and reconcile any external effects before using authorized job recovery. Resuming the entire failed run is not supported.</p>}
       </div>
       <section className="card mb-5">
         <div className="border-b border-[hsl(var(--border))] p-4"><h2 className="font-semibold">Steps</h2></div>

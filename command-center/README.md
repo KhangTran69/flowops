@@ -244,8 +244,8 @@ Request detail parity follow-up adds the typed checklist (dependency join,
 conditions, SLA, output), action-attempt history and the existing operator
 pre-run approval endpoint. The React UI deliberately leaves manual execute,
 completion and ChatOps links unported until their concurrency and role
-semantics are reconciled. Failed-run resume is now exposed consistently with
-Jinja. Production workforce access and retirement gates remain unchanged.
+semantics are reconciled. Failed runs are terminal in the backend. Both consoles now avoid presenting
+resume or cancel controls for a failed run; React links to job review instead. Production workforce access and retirement gates remain unchanged.
 
 The proxy attaches a fixed pre-run-only constraint to checklist approvals.
 The API checks it under the same request lock as automatic run creation;
