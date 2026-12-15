@@ -176,3 +176,14 @@ mocked HTTP and concurrent pollers. It checks exclusive polling ownership,
 failed-page retention, frozen bounds, overlapping late revisions and one
 durable notification per observed revision. This is offline CI coverage;
 it does not execute provider HTTP or deliver the queued notifications.
+
+Incremental checkpoint integrity: malformed persisted JSON, invalid continuation
+types, inconsistent window bounds or a configuration digest mismatch are rejected
+before polling. The stored checkpoint remains unchanged and the failure is logged
+without revealing its contents. Status reports the invalid checkpoint; resuming
+an unchanged disabled connector or restarting its window is rejected until an
+administrator reviews the damage. Disable the source, preserve its recovery
+evidence, review possible replay effects and use the existing explicit full-scan
+restart only when authorized. Previously ingested revision fingerprints remain.
+Provider pages with duplicate JSON members or non-finite constants also fail
+before ingestion; a valid frozen checkpoint is retained for retry.
