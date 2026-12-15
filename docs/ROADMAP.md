@@ -34,7 +34,11 @@ work lands. It is the source of truth for *what is next*; the
   #165 native authoring preflight, #167 checkpoint integrity, and #166 canary
   reconciliation. Earlier #164 runs failed on the missing additive OpenAPI
   migration precondition; the corrected snapshot includes it. The combined
-  candidate still requires its own terminal CI evidence.
+  candidate still requires its own terminal CI evidence. Concurrent #169 adds
+  a protected synthetic signed-session migration journey with missing-CSRF and
+  cross-tenant denial. The combined branch also preserves focus on migration
+  success, invalidates stale previews and rejects contradictory step changes.
+  This is not real Entra or manual accessibility acceptance.
 - Candidate recovery improvements compare every public table and sequence
   metadata before migration replay, and add monitoring rules and regression
   fixtures for a partial scrape outage and failed workflow jobs. These are
