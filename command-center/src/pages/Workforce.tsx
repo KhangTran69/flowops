@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { DataState } from '../components/DataState'
 import { Confirm } from '../components/Confirm'
-import { PageHeader, JsonView } from '../components/Basics'
+import { PageHeader } from '../components/Basics'
 import { RecordTable, type Column } from '../components/RecordTable'
 import { usePoll } from '../hooks/usePoll'
 import { useSession } from '../lib/session'
@@ -107,10 +107,25 @@ function RequestDetail({ id, close }: { id: number; close: () => void }) {
   const heading = useDetailFocus(id)
   return <section id="workforce-request-detail" aria-labelledby="workforce-request-heading" className="card p-4 space-y-3 mb-4"><h2 id="workforce-request-heading" ref={heading} tabIndex={-1} className="text-lg font-semibold">Request #{id}</h2><button className="btn" onClick={close}>Close details</button>
     <DataState loading={detail.loading} error={detail.error} status={detail.status} onRetry={detail.reload}>{detail.data && <>
-      <p>{detail.data.employee_name} · {detail.data.status}</p>
-      <p>Manager: {detail.data.manager_subject}</p><p>Rejection reason: {detail.data.rejection_reason ?? '—'}</p>
-      <JsonView label="Approval" value={detail.data.approval}/>
-      <RecordTable rows={detail.data.tasks} columns={[{key:'title',header:'Task'},{key:'status',header:'Status'},{key:'due_at',header:'Due',render:r=>fmtDate(r.due_at)},{key:'completion_notes',header:'Notes'}]}/>
+      <dl className="grid gap-2 sm:grid-cols-2">
+        <div><dt className="muted">Employee</dt><dd>{detail.data.employee_name}</dd></div>
+        <div><dt className="muted">Work email</dt><dd className="break-all">{detail.data.employee_email}</dd></div>
+        <div><dt className="muted">Department</dt><dd>{detail.data.department}</dd></div>
+        <div><dt className="muted">Start date</dt><dd>{detail.data.start_date}</dd></div>
+        <div><dt className="muted">Manager</dt><dd>{detail.data.manager_subject}</dd></div>
+        <div><dt className="muted">Request status</dt><dd>{detail.data.status}</dd></div>
+        <div><dt className="muted">Rejection reason</dt><dd>{detail.data.rejection_reason ?? '—'}</dd></div>
+      </dl>
+      <h3 className="font-semibold">Approval</h3>
+      {detail.data.approval ? <dl className="grid gap-2 sm:grid-cols-2">
+        <div><dt className="muted">Decision</dt><dd>{detail.data.approval.decision}</dd></div>
+        <div><dt className="muted">Decided by</dt><dd>{detail.data.approval.actor_subject}</dd></div>
+        <div><dt className="muted">Decided at</dt><dd>{fmtDate(detail.data.approval.decided_at)}</dd></div>
+        <div><dt className="muted">Comment</dt><dd>{detail.data.approval.comment ?? '—'}</dd></div>
+      </dl> : <p>No approval decision recorded.</p>}
+      <h3 className="font-semibold">IT setup progress</h3>
+      <p>{detail.data.tasks.filter(task=>task.status==='DONE').length} of {detail.data.tasks.length} tasks completed</p>
+      <RecordTable rows={detail.data.tasks} empty="No setup tasks recorded." columns={[{key:'title',header:'Task'},{key:'assignee_subject',header:'Assignee',render:r=>r.assignee_subject??'Unassigned'},{key:'required',header:'Required',render:r=>r.required?'Yes':'No'},{key:'status',header:'Status'},{key:'due_at',header:'Due',render:r=>fmtDate(r.due_at)},{key:'completion_notes',header:'Notes'}]}/>
     </>}</DataState>
   </section>
 }
@@ -167,11 +182,13 @@ function AssetHistory({ id, close }: {id:number;close:()=>void}) {
   return <section id="workforce-asset-history" aria-labelledby="workforce-asset-heading" className="card p-4 mb-4"><h2 id="workforce-asset-heading" ref={heading} tabIndex={-1} className="text-lg font-semibold">Asset #{id} assignment history</h2><button className="btn" onClick={close}>Close history</button><DataState loading={history.loading} error={history.error} status={history.status} onRetry={history.reload}><RecordTable rows={history.data ?? []} columns={[{key:'employee_id',header:'Employee'},{key:'assigned_by',header:'Assigned by'},{key:'assigned_at',header:'Assigned',render:r=>fmtDate(r.assigned_at)},{key:'returned_at',header:'Returned',render:r=>fmtDate(r.returned_at)},{key:'return_notes',header:'Notes'}]}/></DataState></section>
 }
 function Assets() {
+  const [status,setStatus] = useState('')
   const [selected,setSelected] = useState<number|null>(null)
   const opener = useRef<HTMLButtonElement>(null)
   function close() { setSelected(null); requestAnimationFrame(() => opener.current?.focus()) }
   return <>{selected!==null && <AssetHistory id={selected} close={close}/>}
-  <List<WorkforceAsset> path="/workforce/assets" columns={[{key:'id',header:'ID'},{key:'asset_tag',header:'Asset tag'},{key:'serial_number',header:'Serial'},{key:'category',header:'Category'},{key:'brand_model',header:'Model'},{key:'condition',header:'Condition'},{key:'status',header:'Status'},{key:'employee_id',header:'Employee'}]}
+  <label className="block mb-4">Filter asset status<select className="input" value={status} onChange={e=>{setSelected(null);setStatus(e.target.value)}}><option value="">All statuses</option>{['AVAILABLE','ASSIGNED','MAINTENANCE','RETIRED'].map(value=><option key={value}>{value}</option>)}</select></label>
+  <List<WorkforceAsset> key={status} path="/workforce/assets" query={status?{status}:{}} columns={[{key:'id',header:'ID'},{key:'asset_tag',header:'Asset tag'},{key:'serial_number',header:'Serial'},{key:'category',header:'Category'},{key:'brand_model',header:'Model'},{key:'condition',header:'Condition'},{key:'status',header:'Status'},{key:'employee_id',header:'Employee'}]}
     before={reload=><Form title="Add synthetic asset" button="Add asset" onSubmit={v=>change('/workforce/assets',{...v,serial_number:v.serial_number||null},reload)}><Field name="asset_tag" label="Asset tag" maxLength={64}/><Field name="serial_number" label="Serial number" required={false} maxLength={120}/><Field name="category" label="Category" maxLength={80}/><Field name="brand_model" label="Brand and model"/><label>Condition<select className="input" name="condition">{['GOOD','FAIR','POOR','DAMAGED'].map(v=><option key={v}>{v}</option>)}</select></label></Form>}
     actions={(r,reload)=><div className="space-y-2"><button className="btn" aria-expanded={selected===r.id} aria-controls={selected===r.id?'workforce-asset-history':undefined} onClick={e=>{opener.current=e.currentTarget;setSelected(r.id)}}>History #{r.id}</button>{r.status==='AVAILABLE' && <Form title="Assign asset" button="Assign" onSubmit={v=>change(`/workforce/assets/${r.id}/assign`,{employee_id:Number(v.employee_id)},reload)}><Field name="employee_id" label="Employee ID" type="number"/></Form>}{r.status==='ASSIGNED' && <Form title="Return asset" button="Return asset" onSubmit={v=>change(`/workforce/assets/${r.id}/return`,{notes:String(v.notes).trim()||null},reload)}><Field name="notes" label="Return notes" required={false} maxLength={1000}/></Form>}{r.status!=='ASSIGNED' && <details><summary>Change inventory status</summary><Form title="Inventory status" button="Save asset status" onSubmit={v=>change(`/workforce/assets/${r.id}/status`,v,reload,'PATCH')}><label>Inventory status<select name="status" className="input" defaultValue={r.status}>{['AVAILABLE','MAINTENANCE','RETIRED'].map(s=><option key={s}>{s}</option>)}</select></label><label>Condition<select name="condition" className="input" defaultValue={r.condition}>{['GOOD','FAIR','POOR','DAMAGED'].map(s=><option key={s}>{s}</option>)}</select></label></Form></details>}</div>}/>
   </>

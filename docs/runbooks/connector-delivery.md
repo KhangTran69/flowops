@@ -192,3 +192,12 @@ Provider and incremental checkpoint JSON also rejects numeric exponent
 overflow (for example, a syntactically valid number that decodes to infinity),
 including inside nested payloads. The original damaged checkpoint is retained
 for explicit recovery; no provider page is ingested from that input.
+
+New trigger notification envelopes contain `event_fingerprint` and a stable
+`delivery_key` (SHA-256 of the rule ID and normalized event fingerprint). The
+receiver should deduplicate on delivery_key. Both manual and worker leases
+append redacted execution-log evidence keyed by the same correlation ID
+before delivery and on fenced finalization. A claimed row with no matching
+outcome is ambiguous, not proof of a failed external side effect. Existing
+legacy envelopes are not rewritten. This is at-least-once delivery; receiver
+acceptance of the key remains a separate integration requirement.

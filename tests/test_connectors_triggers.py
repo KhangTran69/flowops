@@ -1,5 +1,6 @@
 """v1.4 event-driven triggers & connector framework (in-process, offline)."""
 
+import json
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -106,7 +107,10 @@ def test_notify_trigger_fires_once_per_event_with_dedupe(client):
     with db.SessionLocal() as session:
         outbox = session.query(db.NotificationOutboxRecord).all()
         assert len(outbox) == 1
-        assert '"event": "trigger.fired"' in outbox[0].payload_json.replace("'", '"') or "trigger.fired" in outbox[0].payload_json
+        payload = json.loads(outbox[0].payload_json)
+        assert payload["event"] == "trigger.fired"
+        assert payload["event_fingerprint"] == body["fingerprint"]
+        assert len(payload["delivery_key"]) == 64
         rule_row = session.get(db.TriggerRuleRecord, 1)
         assert rule_row.fired_count == 1
 

@@ -239,3 +239,20 @@ automation page shows errors from the latest 100 audit entries, matching the
 legacy page's bounded audit lookup. Recovery and request actions use the
 shared keyboard-operable confirmation dialog; uncertain responses require
 reviewing the refreshed record. Production workforce access is still gated.
+
+Request detail parity follow-up adds the typed checklist (dependency join,
+conditions, SLA, output), action-attempt history and the existing operator
+pre-run approval endpoint. The React UI deliberately leaves manual execute,
+completion and ChatOps links unported until their concurrency and role
+semantics are reconciled. Failed runs are terminal in the backend. Both consoles now avoid presenting
+resume or cancel controls for a failed run; React links to job review instead. Production workforce access and retirement gates remain unchanged.
+
+The proxy attaches a fixed pre-run-only constraint to checklist approvals.
+The API checks it under the same request lock as automatic run creation;
+legacy direct API callers retain their existing transition semantics. The
+browser cannot opt out of this guard.
+
+The workforce request detail now renders the employee context, manager decision,
+setup progress and task assignee/required fields semantically rather than as
+raw approval JSON. Asset status filtering uses the existing authorized API and
+resets pagination. The synthetic browser journey exercises these read paths.

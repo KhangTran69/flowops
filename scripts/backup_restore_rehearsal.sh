@@ -196,6 +196,32 @@ probe="$(docker exec "$REHEARSAL_CONTAINER" psql -U flowops -d flowops -tAc "SEL
 echo "  RESTORE_FAILURE_ROLLBACK: PASS"
 stage "content_integrity_and_failure_injection" "$START"
 
+# Use separate disposable databases on the temporary restore server. Never
+# seed alert fixtures into the running application's source database.
+START="$(now)"
+for role in sender receiver; do
+  docker exec "$REHEARSAL_CONTAINER" createdb -U flowops "flowops_alert_${role}"
+  docker exec "$REHEARSAL_CONTAINER" createdb -U flowops "flowops_alert_${role}_restored"
+done
+alert_rehearsal() {
+  docker compose exec -T \
+    -e FLOWOPS_DISPOSABLE_ALERT_REHEARSAL=1 \
+    -e FLOWOPS_ENVIRONMENT=development \
+    -e FLOWOPS_DATABASE_URL="postgresql+psycopg://flowops:flowops@${REHEARSAL_CONTAINER}:5432/flowops_alert_sender" \
+    app python -m scripts.rehearse_alert_custody "$1"
+}
+alert_rehearsal seed
+for role in sender receiver; do
+  docker exec "$REHEARSAL_CONTAINER" pg_dump -U flowops --no-owner --no-privileges "flowops_alert_${role}" > "${WORK_DIR}/alert-${role}.sql"
+  [[ -s "${WORK_DIR}/alert-${role}.sql" ]]
+  docker exec -i "$REHEARSAL_CONTAINER" psql -U flowops -d "flowops_alert_${role}_restored" -v ON_ERROR_STOP=1 -q \
+    < "${WORK_DIR}/alert-${role}.sql" > /dev/null
+done
+alert_rehearsal reconcile
+# Original sender was deliberately abandoned and must remain unchanged.
+[[ "$(docker exec "$REHEARSAL_CONTAINER" psql -U flowops -d flowops_alert_sender -tAc "SELECT status || ':' || attempts FROM alert_deliveries")" == "pending:1" ]]
+stage "alert_custody_restore" "$START"
+
 echo "Stage 3/4: replay the migration chain on the restored copy"
 echo "  (scripts/check_manual_ticket_migration.py: 0016 down/up roundtrip on restored data)"
 START="$(now)"
@@ -253,6 +279,7 @@ PY
   echo "pre_migration_public_table_inventory: PASS"
   echo "pre_migration_sequence_integrity: PASS"
   echo "injected_restore_transaction_rollback: PASS"
+  echo "separate_alert_custody_restore_and_replay: PASS"
   echo "tables_reconciled: ${TABLES[*]}"
   echo "alembic_version_after_replay: ${restored_version}"
   for index in "${!STAGE_NAMES[@]}"; do

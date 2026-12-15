@@ -40,6 +40,10 @@ export type ChecklistItem = {
   requires_approval: boolean
   status: string
   depends_on: string[]
+  action?: string | null
+  join_mode?: 'all' | 'any'
+  when?: string[]
+  sla_remaining_minutes?: number | null
   overdue: boolean
   sla_due_at: string | null
   output: Record<string, unknown> | null

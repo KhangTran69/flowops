@@ -116,3 +116,10 @@ receipt, then reconciles by replaying the identical event ID before running
 the workflow. It must create exactly one durable job and request. Rewst's
 native authoring preflight also rejects event IDs outside the shared ASCII
 identity alphabet. Native execution still requires workspace acceptance.
+
+The managed HTTP runner emits a normalized receipt with exactly the expected
+fields. The Power Automate authoring response now retains the validated
+replay delivery status instead of projecting it away, and its parser rejects
+unexpected members. Rewst's receipt transition likewise rejects unknown
+members. These are offline authoring improvements; the actual native exports
+and workspace receipt behavior still require external acceptance.

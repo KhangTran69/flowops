@@ -103,3 +103,9 @@ and verify event IDs and delivery state before resuming workers. Record exact
 image revisions, timestamps, status counts and sanitized evidence; do not
 capture secret values or raw alerts. No deployment or external delivery has
 been authorized by the repository changes.
+
+The Docker backup rehearsal now includes independent sender and receiver
+PostgreSQL dumps and restores on the disposable server. It proves the
+interrupted sender can recover the same receipt after both databases are
+restored, without sending a real notification. Actual protected two-host
+acceptance and independent human escalation remain separate.

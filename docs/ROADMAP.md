@@ -90,6 +90,29 @@ both served revisions before and after protected screenshot capture. CI
 checks markers against the actual checkout. This is build verification, not
 independent provider image attestation or deployed acceptance.
 
+The request-detail parity candidate adds typed checklist and action-attempt
+history and pre-run approval using the existing operator API. Run control
+visibility now matches the backend's actual terminal-state semantics. Browser and proxy regressions require CI. The proxy's fixed pre-run constraint is checked under the request lock so it
+cannot become an alternate run-time approval path. Manual execution,
+completion and ChatOps parity remain open, along with production workforce
+identity and retirement acceptance.
+
+Trigger notification reconciliation now carries a stable receiver dedupe
+key and original normalized fingerprint. Claim and fenced completion audit
+records share that key; interrupted claims remain visible without an invented
+outcome. SQLite and PostgreSQL takeover regressions are added; actual provider
+receipt acceptance remains pending.
+
+The local workforce detail port now includes employee email, department and
+start date, readable approval evidence, setup progress, task ownership and
+asset-status filtering. Synthetic browser assertions are added; the protected
+workforce browser gate remains in force.
+
+The Docker backup rehearsal now includes a distinct synthetic sender/receiver
+custody restore, preserving an abandoned lease and committed receipt through
+separate pg_dump/restore operations and reconciling the original event after
+takeover. This is an added CI scenario, not a measured acceptance result.
+
 ## Verified integration evidence — 2026-12-14
 
 - [PR #155, CI 49093163225](https://github.com/KhangTran69/flowops/actions/runs/49093163225) at `93c14c4`, [#156, CI 49093341333](https://github.com/KhangTran69/flowops/actions/runs/49093341333) at `92643f8`, and [#157, CI 49093439571](https://github.com/KhangTran69/flowops/actions/runs/49093439571) at `c559fb7` each passed all 14 jobs. The last coverage job recorded 999 passed, 94 skipped, 88.18% application coverage. These establish offline regression and isolated browser evidence, not protected staging or manual WCAG acceptance.
