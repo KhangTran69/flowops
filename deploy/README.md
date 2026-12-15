@@ -176,3 +176,8 @@ with separate custody databases and credentials. They are not included in the
 public demo's default processes; use the [alert runbook](../docs/runbooks/durable-alerts.md)
 for authorized setup. Migration 0019 refuses destructive downgrade when either
 ledger has rows: retain custody or restore a verified backup under approval.
+
+The mutating guided demo smoke script requires a loopback origin and explicit
+`FLOWOPS_DISPOSABLE_DEMO=1`. Do not run it on a protected deployment. Use the
+read-only deployed verification procedure and preserve the previous image
+and custody database backup before any separately approved rollout.

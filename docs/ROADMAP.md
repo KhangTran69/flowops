@@ -76,6 +76,13 @@ regressions require CI; this does not release workforce browser access.
   Actual protected alert delivery, independent on-call escalation and production
   deployment remain gated. See [durable alerts](runbooks/durable-alerts.md).
 
+
+The guided demo mutation path now rejects non-loopback origins before network
+access and requires an explicit disposable-stack opt-in for the six-stop
+journey. Local bearer and signing credentials are no longer passed as command
+arguments. This is a release safety improvement; deployed demo acceptance
+remains open.
+
 ## Verified integration evidence — 2026-12-14
 
 - [PR #155, CI 49093163225](https://github.com/KhangTran69/flowops/actions/runs/49093163225) at `93c14c4`, [#156, CI 49093341333](https://github.com/KhangTran69/flowops/actions/runs/49093341333) at `92643f8`, and [#157, CI 49093439571](https://github.com/KhangTran69/flowops/actions/runs/49093439571) at `c559fb7` each passed all 14 jobs. The last coverage job recorded 999 passed, 94 skipped, 88.18% application coverage. These establish offline regression and isolated browser evidence, not protected staging or manual WCAG acceptance.

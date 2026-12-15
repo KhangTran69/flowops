@@ -115,6 +115,8 @@ jobs:
           docker compose exec -T postgres psql -U flowops -d flowops -tAc \
             "SELECT count(*) FROM notification_outbox WHERE status = 'failed'" | grep -qx '1'
       - name: Run the guided demo journey
+        env:
+          FLOWOPS_DISPOSABLE_DEMO: '1'
         run: ./scripts/demo_smoke.sh --journey
       - name: Capture demo screenshots
         run: |
