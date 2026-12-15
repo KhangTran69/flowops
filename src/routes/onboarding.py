@@ -192,6 +192,8 @@ def migrate_definition(
     _require_request_access(actor, record)
     if not record.definition_key:
         raise HTTPException(409, "Request is not pinned to a definition.")
+    if payload.expected_from_version is not None and record.definition_version != payload.expected_from_version:
+        raise HTTPException(409, "Pinned definition version changed. Preview the migration again.")
     definition = definitions.get_definition(session, record.definition_key)
     target = definitions.get_version(session, record.definition_key, payload.version)
     if definition is None or target is None:
