@@ -103,6 +103,11 @@ records share that key; interrupted claims remain visible without an invented
 outcome. SQLite and PostgreSQL takeover regressions are added; actual provider
 receipt acceptance remains pending.
 
+The local workforce detail port now includes employee email, department and
+start date, readable approval evidence, setup progress, task ownership and
+asset-status filtering. Synthetic browser assertions are added; the protected
+workforce browser gate remains in force.
+
 The Docker backup rehearsal now includes a distinct synthetic sender/receiver
 custody restore, preserving an abandoned lease and committed receipt through
 separate pg_dump/restore operations and reconciling the original event after

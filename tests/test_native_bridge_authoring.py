@@ -21,7 +21,9 @@ def test_power_automate_definition_uses_shared_input_and_managed_http_action():
     assert definition["parameters"]["BridgeHost"]["type"] == "String"
     assert configuration["else"]["actions"]["Invalid_configuration"]["inputs"]["statusCode"] == 503
     assert {"equals": ["@uriHost(parameters('BridgeUri'))", "@parameters('BridgeHost')"]} in configuration["expression"]["and"]
-    assert {"equals": ["@parameters('BridgeUri')", "@concat('https://', parameters('BridgeHost'), '/bridge/hr')"]} in configuration["expression"]["and"]
+    assert {
+        "equals": ["@parameters('BridgeUri')", "@concat('https://', parameters('BridgeHost'), '/bridge/hr')"]
+    } in configuration["expression"]["and"]
     assert {"greaterOrEquals": ["@length(trim(parameters('BridgeIngress')))", 32]} in configuration["expression"]["and"]
     action = configuration["actions"]["Submit"]
     assert action["inputs"]["uri"] == "@parameters('BridgeUri')"

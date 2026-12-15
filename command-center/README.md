@@ -251,3 +251,8 @@ The proxy attaches a fixed pre-run-only constraint to checklist approvals.
 The API checks it under the same request lock as automatic run creation;
 legacy direct API callers retain their existing transition semantics. The
 browser cannot opt out of this guard.
+
+The workforce request detail now renders the employee context, manager decision,
+setup progress and task assignee/required fields semantically rather than as
+raw approval JSON. Asset status filtering uses the existing authorized API and
+resets pagination. The synthetic browser journey exercises these read paths.
