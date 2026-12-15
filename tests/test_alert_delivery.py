@@ -13,7 +13,7 @@ from sqlalchemy import select
 
 from scripts import alert_gateway
 from src import alert_delivery as alerts
-from src import api, db
+from src import api, db, lease_clock
 
 AT = datetime(2026, 12, 15, tzinfo=timezone.utc)
 DESTINATION = "https://receiver.example.test/alerts/receipt"
@@ -114,6 +114,10 @@ def test_repeated_firing_and_resolution_are_distinct_and_redacted():
     assert first.keys().isdisjoint(second)
     assert "never-forward" not in next(iter(first.values()))
     assert alerts.normalize_batch(batch(), "other-source").keys().isdisjoint(first)
+    body["alerts"][0]["startsAt"] = "2026-12-15T08:00:00.000000000+08:00"
+    assert alerts.normalize_batch(body, "isolated-demo") == first
+    body["alerts"][0]["startsAt"] = "2026-12-15T00:00:00.000000001Z"
+    assert alerts.normalize_batch(body, "isolated-demo").keys().isdisjoint(first)
 
 
 def test_authenticated_intake_and_receipt_replay(database):
@@ -252,7 +256,11 @@ def test_concurrent_postgres_claim_and_receipt(database):
 
 
 def test_worker_sends_and_finalizes(database):
-    event_id = seed()
+    with db.SessionLocal() as session:
+        events = alerts.normalize_batch(batch(), CONFIG["FLOWOPS_ALERT_SOURCE"])
+        event_id = next(iter(events))
+        alerts.enqueue(session, events, DESTINATION, lease_clock.sample(session) - timedelta(seconds=1))
+        session.commit()
 
     def accepted(request):
         body = json.loads(request.content)
@@ -277,7 +285,7 @@ def test_escalation_metric_clears_after_operator_reconciliation(database):
 def test_oversized_and_duplicate_acknowledgments_fail_closed(database):
     seed()
     claimed = claim()
-    for payload in (b"x" * (alerts.MAX_RECEIPT + 1), b'{"status":"accepted","status":"replayed"}'):
+    for payload in (b"x" * (alerts.MAX_RECEIPT + 1), b'{"status":"accepted","status":"replayed"}', b'{"value":1e999}'):
         with httpx.Client(transport=httpx.MockTransport(lambda _, raw=payload: httpx.Response(200, content=raw))) as client:
             assert not alerts.send(client, claimed, DESTINATION, EGRESS).accepted
 

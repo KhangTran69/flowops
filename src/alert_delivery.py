@@ -6,6 +6,7 @@ handoff. Receipt acknowledgment is not evidence of human notification.
 
 import hashlib
 import json
+import math
 import re
 import uuid
 from dataclasses import dataclass
@@ -26,6 +27,7 @@ ATTEMPTS = 5
 LEASE_SECONDS = 60
 HEX = re.compile(r"[a-f0-9]{16,64}")
 NAME = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
+RFC3339 = re.compile(r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?(Z|[+-]\d{2}:\d{2})")
 FIELDS = {"source", "fingerprint", "alertname", "severity", "status", "starts_at", "ends_at"}
 
 
@@ -49,16 +51,28 @@ def strict_json(raw):
     def invalid(_):
         raise ValueError("Invalid JSON constant.")
 
-    return json.loads(raw, object_pairs_hook=unique, parse_constant=invalid)
+    def finite_float(value):
+        parsed = float(value)
+        if not math.isfinite(parsed):
+            raise ValueError("Invalid JSON number.")
+        return parsed
+
+    return json.loads(raw, object_pairs_hook=unique, parse_constant=invalid, parse_float=finite_float)
 
 
 def timestamp(value):
     if not isinstance(value, str) or len(value) > 40:
         raise ValueError("Invalid alert timestamp.")
-    parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
-    if parsed.tzinfo is None or parsed.year < 2000:
+    match = RFC3339.fullmatch(value)
+    if match is None:
         raise ValueError("Invalid alert timestamp.")
-    return parsed.astimezone(timezone.utc).isoformat()
+    seconds, fraction, offset = match.groups()
+    parsed = datetime.fromisoformat(seconds + offset.replace("Z", "+00:00"))
+    if parsed.year < 2000:
+        raise ValueError("Invalid alert timestamp.")
+    utc = parsed.astimezone(timezone.utc)
+    # Preserve nanosecond occurrence identity even on Python 3.10.
+    return utc.strftime("%Y-%m-%dT%H:%M:%S") + "." + (fraction or "").ljust(9, "0") + "Z"
 
 
 def token(value, pattern):
@@ -75,7 +89,7 @@ def normalized_event(value):
         raise ValueError("Invalid alert status.")
     starts = timestamp(value["starts_at"])
     ends = timestamp(value["ends_at"]) if status == "resolved" else None
-    if status == "resolved" and datetime.fromisoformat(ends) < datetime.fromisoformat(starts):
+    if status == "resolved" and ends < starts:
         raise ValueError("Invalid alert interval.")
     if status == "firing" and value["ends_at"] is not None:
         raise ValueError("A firing alert must not include an end time.")
@@ -186,10 +200,12 @@ def claim(session, now=None):
             session.commit()
             return None
         if candidate.attempts >= candidate.attempt_limit:
-            changed = session.execute(update(row).execution_options(synchronize_session=False).where(row.id == candidate.id, _due(at)).values(
-                status="escalated", owner_token=None, lease_until=None, next_attempt_at=None,
-                updated_at=at, last_error="abandoned_attempt_budget",
-            )).rowcount
+            changed = session.execute(
+                update(row).execution_options(synchronize_session=False).where(row.id == candidate.id, _due(at)).values(
+                    status="escalated", owner_token=None, lease_until=None, next_attempt_at=None,
+                    updated_at=at, last_error="abandoned_attempt_budget",
+                )
+            ).rowcount
             if changed:
                 _escalate(session, candidate.id, candidate.event_id, "abandoned_attempt_budget")
             session.commit()
@@ -236,6 +252,8 @@ def finish(session, claimed, outcome, now=None):
 
 
 def destination_url(value):
+    if not isinstance(value, str) or not value.isascii() or any(ord(c) < 33 or ord(c) > 126 or c == "\\" for c in value):
+        raise ValueError("Invalid alert receiver URL.")
     try:
         parsed = urlsplit(value)
         port = parsed.port
@@ -273,7 +291,7 @@ def send(client, claimed, destination, credential):
                     or ack["event_id"] != claimed.event_id or ack["status"] not in ("accepted", "replayed")):
                 return Outcome(False, "invalid_acknowledgment")
             return Outcome(True, "acknowledged")
-    except (httpx.RequestError, ValueError, UnicodeError, RecursionError):
+    except (httpx.RequestError, httpx.InvalidURL, ValueError, UnicodeError, RecursionError):
         return Outcome(False, "uncertain_acknowledgment")
 
 

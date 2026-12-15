@@ -9,7 +9,9 @@ custody, not a human reading a message or an external incident being opened.
 ## Configure isolated rehearsal
 
 Provision two approved PostgreSQL databases (relay and receiver) and run the
-packaged Alembic migrations through the established release procedure. Never
+packaged Alembic migrations through the established release procedure. The
+protected FlowOps API must use the relay database for its custody metrics;
+the remote receiver database must remain independent. Never
 point a rehearsal at a production database. Both services must sit behind
 private HTTPS gateways with network allowlists, bounded request time, rate
 limits and certificate verification. Do not publish the private routes or use
@@ -55,7 +57,8 @@ own failure.
 
 The canonical event stores only configured source, alert fingerprint, alert
 name, severity, status, and occurrence timestamps. Firing end-time extensions
-do not create new deliveries. Resolved occurrences are distinct. Raw labels,
+do not create new deliveries. Nanosecond timestamps are preserved and
+normalized to UTC across supported Python versions. Resolved occurrences are distinct. Raw labels,
 annotations and dashboard URLs are not forwarded. The unique event ID is a
 digest of this canonical envelope; Alertmanager repeated delivery does not
 create a second handoff. Each relay intake batch commits atomically before
