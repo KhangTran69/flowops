@@ -132,7 +132,7 @@ function RequestChecklist({ request, canApprove, reload }: { request: Onboarding
     ]}/>
     {error && <p ref={errorRef} tabIndex={-1} role="alert" className="mt-3 break-words text-sm">{error}</p>}
     {notice && <p ref={noticeRef} tabIndex={-1} role="status" className="mt-3 text-sm">{notice}</p>}
-    <Confirm open={target !== null && eligible} onOpenChange={open => !open && setTarget(null)} title="Approve checklist step?" description={selected?.step} confirmLabel="Record approval" busy={busy} onConfirm={approve}/>
+    <Confirm open={target !== null && (eligible || busy)} onOpenChange={open => !open && setTarget(null)} title="Approve checklist step?" description={selected?.step} confirmLabel="Record approval" busy={busy} onConfirm={approve}/>
   </section>
 }
 function RequestAttempts({ id }: { id: number }) {

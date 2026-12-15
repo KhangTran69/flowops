@@ -159,6 +159,10 @@ app.post('/api/flowops', async (req, res) => {
   const url = new URL(API_URL + p)
   if (query && typeof query === 'object') for (const [k, v] of Object.entries(query)) if (v !== undefined && v !== null && v !== '') url.searchParams.set(k, String(v))
   const opts = { method, headers: { ...actor.headers, Accept: 'application/json' }, redirect: 'error', signal: AbortSignal.timeout(20000) }
+  // A stale browser must not reach the legacy run-time approval path.
+  if (method === 'POST' && /^\/onboarding-requests\/\d+\/items\/\d+\/approve$/.test(p)) {
+    opts.headers['X-FlowOps-Pre-Run-Only'] = '1'
+  }
   const idempotencyKey = req.get('Idempotency-Key')
   if (method !== 'GET' && idempotencyKey) {
     if (!/^[A-Za-z0-9_.:-]{1,128}$/.test(idempotencyKey)) return res.status(400).json({ ok: false, status: 400, error: 'Invalid idempotency key.' })

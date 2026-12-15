@@ -92,7 +92,8 @@ independent provider image attestation or deployed acceptance.
 
 The request-detail parity candidate adds typed checklist and action-attempt
 history, pre-run approval using the existing operator API, and failed-run
-resume controls. Browser and proxy regressions require CI. Manual execution,
+resume controls. Browser and proxy regressions require CI. The proxy's fixed pre-run constraint is checked under the request lock so it
+cannot become an alternate run-time approval path. Manual execution,
 completion and ChatOps parity remain open, along with production workforce
 identity and retirement acceptance.
 

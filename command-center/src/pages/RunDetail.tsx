@@ -59,6 +59,6 @@ export default function RunDetail() {
       </section>
       <section className="card p-4"><h2 className="mb-3 font-semibold">Event timeline</h2>{events.length ? <ol className="space-y-3">{events.map((e: any, i: number) => <li key={e.id ?? i} className="border-l-2 border-[var(--primary)] pl-3"><div className="font-medium">{e.event_type || e.action || 'event'}</div><div className="muted text-xs">{fmtDate(e.created_at || e.timestamp)}</div>{e.payload && <div className="muted text-xs">{txt(e.payload)}</div>}</li>)}</ol> : <p className="muted">No events.</p>}</section>
     </DataState>
-    <Confirm open={confirm !== null && permitted} onOpenChange={(v) => !v && setConfirm(null)} title={`${confirm ? confirm[0].toUpperCase() + confirm.slice(1) : ''} run?`} description={confirm === 'cancel' ? 'This cancels queued work and prevents new steps from being scheduled.' : 'This changes the workflow run state.'} confirmLabel={confirm ? confirm[0].toUpperCase() + confirm.slice(1) : 'Confirm'} destructive={confirm === 'cancel'} busy={busy} onConfirm={action} />
+    <Confirm open={confirm !== null && (permitted || busy)} onOpenChange={(v) => !v && setConfirm(null)} title={`${confirm ? confirm[0].toUpperCase() + confirm.slice(1) : ''} run?`} description={confirm === 'cancel' ? 'This cancels queued work and prevents new steps from being scheduled.' : 'This changes the workflow run state.'} confirmLabel={confirm ? confirm[0].toUpperCase() + confirm.slice(1) : 'Confirm'} destructive={confirm === 'cancel'} busy={busy} onConfirm={action} />
   </>
 }

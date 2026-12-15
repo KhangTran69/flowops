@@ -471,3 +471,21 @@ def test_ticket_and_onboarding_keys_are_scoped(client):
     )
     assert ticket_conflict.status_code == 409
     assert "different resource type" in ticket_conflict.json()["detail"]
+
+
+def test_console_pre_run_approval_fences_existing_run_without_changing_legacy_contract(client):
+    created = _create(client).json()
+    request_id = created["id"]
+    gated = [item for item in created["checklist"] if item["requires_approval"]]
+    headers = {"X-FlowOps-Pre-Run-Only": "1"}
+    first = client.post(f"/onboarding-requests/{request_id}/items/{gated[0]['id']}/approve", headers=headers)
+    assert first.status_code == 200
+    assert next(item for item in first.json()["checklist"] if item["id"] == gated[0]["id"])["status"] == "approved"
+    assert client.post(f"/onboarding-requests/{request_id}/run").status_code == 200
+    path = f"/onboarding-requests/{request_id}/items/{gated[1]['id']}/approve"
+    rejected = client.post(path, headers=headers)
+    assert rejected.status_code == 409 and "already exists" in rejected.json()["detail"]
+    current = client.get(f"/onboarding-requests/{request_id}").json()
+    assert next(item for item in current["checklist"] if item["id"] == gated[1]["id"])["status"] == "pending"
+    # Existing trusted direct API callers retain the established transition.
+    assert client.post(path).status_code == 200
