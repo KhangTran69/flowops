@@ -3,8 +3,8 @@
   "nativeExportRequired": true,
   "activation": "disabled until authenticated trigger and credential binding are verified",
   "inputs": [
-    "event_id",
-    "data"
+    "body.event_id",
+    "body.data"
   ],
   "task": {
     "name": "submit_signed_hr",
@@ -13,7 +13,7 @@
       "URL": "<approved fixed HTTPS runner URL>/bridge/hr",
       "Request Method": "POST",
       "Allow Redirects": false,
-      "JSON": "{{ {'event_id': CTX.event_id, 'data': CTX.data} }}",
+      "JSON": "{{ CTX.body }}",
       "Headers": {
         "Content-Type": "application/json",
         "Authorization": "<managed credential binding>"
@@ -28,12 +28,34 @@
     {
       "name": "Receipt accepted",
       "customConditionFile": "receipt-accepted.jinja",
-      "terminal": "accepted_receipt_only"
+      "terminal": "accepted_flowops_receipt_only"
     },
     {
       "name": "All other results or task errors",
       "terminal": "stop_and_reconcile",
       "retry": "manual same-event only after reconciliation"
     }
-  ]
+  ],
+  "trigger": {
+    "type": "Core - Webhook",
+    "enabled": false,
+    "parameters": {
+      "Allowed methods": [
+        "POST"
+      ],
+      "Secret key": "<managed producer credential distinct from bridge ingress>",
+      "Include raw body": false,
+      "Wait for results": false,
+      "Response status": 202,
+      "Response body": {
+        "status": "received_by_rewst"
+      }
+    },
+    "authorization": "Require the managed secret before activation; restrict the organization and producer integration."
+  },
+  "preflight": {
+    "customConditionFile": "event-valid.jinja",
+    "onFailure": "stop_without_submission",
+    "note": "Validate the complete original CTX.body without dropping unexpected members. The bridge independently validates field values."
+  }
 }
