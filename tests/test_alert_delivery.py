@@ -297,3 +297,21 @@ def test_atomic_batch_rejects_bad_alert_without_partial_custody(database):
         assert relay.post("/alerts/intake", json=body, headers=headers(INGRESS)).status_code == 422
     with db.SessionLocal() as session:
         assert session.query(db.AlertDeliveryRecord).count() == 0
+
+
+def test_claim_never_returns_replacement_owner(database, monkeypatch):
+    event_id = seed()
+    later = AT + timedelta(seconds=alerts.LEASE_SECONDS + 1)
+    with db.SessionLocal() as first, db.SessionLocal() as other:
+        original = first.commit
+        replacements = []
+
+        def interleave():
+            original()
+            replacements.append(alerts.claim(other, later))
+
+        monkeypatch.setattr(first, "commit", interleave)
+        assert alerts.claim(first, AT) is None
+        assert len(replacements) == 1 and replacements[0] is not None
+    assert state(event_id).owner_token == replacements[0].owner
+    assert state(event_id).attempts == 2

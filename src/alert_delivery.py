@@ -217,6 +217,13 @@ def claim(session, now=None):
         ).returning(row.id, row.event_id, row.payload_json, row.destination_digest, row.attempts, row.attempt_limit)).one_or_none()
         session.commit()
         if result is not None:
+            checked_at = lease_clock.sample(session, now)
+            still_owned = session.execute(select(row.id).where(
+                row.id == result.id, row.status == "pending",
+                row.owner_token == owner, row.lease_until > checked_at,
+            )).scalar_one_or_none()
+            if still_owned is None:
+                return None
             return Claim(result.id, result.event_id, result.payload_json, result.destination_digest,
                          owner, result.attempts, result.attempt_limit)
     return None
