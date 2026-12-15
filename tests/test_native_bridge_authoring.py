@@ -39,6 +39,8 @@ def test_power_automate_definition_uses_shared_input_and_managed_http_action():
     ({"event_id": "hire-1", "tenant_key": "other", "data": {}}, False),
     ({"event_id": "hire-1", "data": {"name": "Test Hire", "email": "test@example.test", "department": "IT", "role": "admin"}}, False),
     ({"event_id": True, "data": {"name": "Test Hire", "email": "test@example.test", "department": "IT"}}, False),
+    ({"event_id": "hire / 1", "data": {"name": "Test Hire", "email": "test@example.test", "department": "IT"}}, False),
+    ({"event_id": "hire.1:abc_2", "data": {"name": "Test Hire", "email": "test@example.test", "department": "IT"}}, True),
     ({"event_id": "hire-1", "data": {"name": " ", "email": "test@example.test", "department": "IT"}}, False),
     ({"event_id": "hire-1", "data": []}, False),
     (None, False),

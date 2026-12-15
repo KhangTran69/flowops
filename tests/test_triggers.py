@@ -834,7 +834,10 @@ def test_trigger_receipt_failure_retry_cancel_and_replay(session, client):
     assert session.get(db.TriggerDeliveryRecord, cid).status == "skipped"
     assert session.query(db.OnboardingRequestRecord).count() == 1
 
-def test_signed_bridge_journey_preserves_tenant_and_human_approval(client, session, monkeypatch):
+@pytest.mark.parametrize("lost_ack", [False, True])
+def test_signed_bridge_journey_preserves_tenant_and_human_approval(client, session, monkeypatch, lost_ack):
+    import httpx
+
     from scripts import bridge_trigger as bridge
     from src.auth import Actor
     from src.deps import _actor_from_header
@@ -861,9 +864,23 @@ def test_signed_bridge_journey_preserves_tenant_and_human_approval(client, sessi
     assert rejected.value.retryable is False
     assert session.query(db.TriggerDeliveryRecord).count() == 0
 
-    first = bridge.submit(client, endpoint, source.secret, event)
+    if lost_ack:
+        def lose_response(request):
+            committed = client.post(endpoint, content=request.content, headers=dict(request.headers))
+            assert committed.status_code == 200 and committed.json()["status"] == "queued"
+            raise httpx.ReadTimeout("synthetic lost acknowledgment", request=request)
+
+        with httpx.Client(transport=httpx.MockTransport(lose_response)) as transport:
+            with pytest.raises(bridge.BridgeError) as uncertain:
+                bridge.submit(transport, endpoint, source.secret, event)
+        assert uncertain.value.retryable
+        session.expire_all()
+        first = {"delivery_id": session.query(db.TriggerDeliveryRecord).one().id}
+    else:
+        first = bridge.submit(client, endpoint, source.secret, event)
+        assert first["status"] == "queued"
     replay = bridge.submit(client, endpoint, source.secret, event)
-    assert first["status"] == "queued" and replay["status"] == "replayed"
+    assert replay["status"] == "replayed"
     assert first["delivery_id"] == replay["delivery_id"]
     assert session.query(db.WorkflowJobRecord).count() == 1
 

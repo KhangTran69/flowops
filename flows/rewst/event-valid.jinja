@@ -2,6 +2,7 @@
 {%- set data = event.data if event is mapping and event.data is defined else none -%}
 {{- event is mapping and event.keys() | list | sort == ['data', 'event_id']
     and event.event_id is string and 1 <= event.event_id | length <= 128
+    and event.event_id | reject('in', 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._:-') | list | length == 0
     and data is mapping and data.keys() | list | sort == ['department', 'email', 'name']
     and data.name is string and data.name | trim | length > 0 and data.name | length <= 200
     and data.email is string and 3 <= data.email | length <= 255
