@@ -23,6 +23,27 @@ work lands. It is the source of truth for *what is next*; the
   1017 passed, 96 skipped, 88.22% application coverage (87% floor).
   Protected environment acceptance and external release gates remain open.
 
+## December 15 review milestone
+
+- [PR #163](https://github.com/KhangTran69/flowops/pull/163), revision
+  `12dff35`, passed all 14 jobs in
+  [CI 49480681226](https://github.com/KhangTran69/flowops/actions/runs/49480681226):
+  1024 passed, 96 skipped, 88.22% coverage. It is ready for independent review;
+  it is not merged.
+- The combined candidate incorporates #164 (React definition migration with
+  stale-version fencing, runtime validation and keyboard regression), #165
+  (native bridge authoring preflight and Rewst input/receipt handling), #166
+  (canary DAG evidence), and #167 (strict provider pages and damaged
+  checkpoint recovery). It adds a protected synthetic signed-session browser
+  migration journey with CSRF and cross-tenant denial. These additions require
+  successful CI at the combined revision before review readiness.
+- Phase 1c retirement remains gated by complete parity and browser evidence;
+  no legacy route is deleted. Phase 2a/2c/2d/2e and 4 require real authorized
+  identity/gateway sign-in, manual accessibility review, representative
+  PostgreSQL staging evidence, provider sandbox execution and native workspace
+  exports, and separately authorized public deployment respectively.
+  Synthetic tests and authoring artifacts do not close those gates.
+
 ## Verified integration evidence — 2026-12-14
 
 - [PR #155, CI 49093163225](https://github.com/KhangTran69/flowops/actions/runs/49093163225) at `93c14c4`, [#156, CI 49093341333](https://github.com/KhangTran69/flowops/actions/runs/49093341333) at `92643f8`, and [#157, CI 49093439571](https://github.com/KhangTran69/flowops/actions/runs/49093439571) at `c559fb7` each passed all 14 jobs. The last coverage job recorded 999 passed, 94 skipped, 88.18% application coverage. These establish offline regression and isolated browser evidence, not protected staging or manual WCAG acceptance.
