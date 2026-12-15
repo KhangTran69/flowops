@@ -213,6 +213,40 @@ def main():
         editor.get_by_role("button", name="Create version").click()
         expect(editor).not_to_be_visible(timeout=15000)
         expect(page.get_by_role("button", name="v2", exact=False)).to_be_visible(timeout=15000)
+        # Create a pinned request against the published version, then exercise
+        # the real preview, rejection and migration through the React console.
+        seeded = page.request.post(base + "/api/flowops", headers={"X-FlowOps-Request": "1"}, data={
+            "method": "POST", "path": "/onboarding-requests", "body": {
+                "request_type": "onboarding", "employee_name": "Migration Browser Test",
+                "employee_email": "migration@example.test", "department": "IT", "requester_id": 7,
+                "definition_key": "my-workflow", "definition_version": 1,
+            },
+        }).json()
+        assert seeded["ok"], seeded
+        migration_id = seeded["data"]["id"]
+        page.goto(base + f"/requests/{migration_id}")
+        panel = page.get_by_role("region", name="Workflow definition migration")
+        expect(panel.get_by_text("Pinned definition: my-workflow · Version 1")).to_be_visible(timeout=15000)
+        panel.get_by_label("Target version").fill("2")
+        panel.get_by_role("button", name="Preview migration").click()
+        expect(panel.get_by_role("heading", name="Migration preview: v1 to v2")).to_be_focused(timeout=15000)
+        panel.get_by_role("button", name="Apply migration").click()
+        confirm = page.get_by_role("dialog", name="Apply workflow migration?")
+        expect(confirm.get_by_role("button", name="Cancel")).to_be_focused()
+        confirm.get_by_role("button", name="Apply migration").click()
+        expect(panel.get_by_role("alert")).to_be_focused(timeout=15000)
+        expect(panel.get_by_role("alert")).to_contain_text("unpublished")
+        published = page.request.post(base + "/api/flowops", headers={"X-FlowOps-Request": "1"}, data={
+            "method": "POST", "path": "/workflow-definitions/my-workflow/publish", "body": {"version": 2},
+        }).json()
+        assert published["ok"], published
+        panel.get_by_role("button", name="Preview migration").click()
+        expect(panel.get_by_role("heading", name="Migration preview: v1 to v2")).to_be_visible(timeout=15000)
+        panel.get_by_role("button", name="Apply migration").click()
+        confirm.get_by_role("button", name="Apply migration").click()
+        expect(panel.get_by_text("Pinned definition: my-workflow · Version 2")).to_be_visible(timeout=15000)
+        print("REQUEST_MIGRATION_PASS", flush=True)
+        page.goto(base + "/definitions/my-workflow")
         page.set_viewport_size({"width": 390, "height": 844})
         expect(page.get_by_role("navigation", name="Main")).not_to_be_visible()
         menu = page.get_by_role("button", name="Open menu")
