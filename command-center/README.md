@@ -239,3 +239,10 @@ automation page shows errors from the latest 100 audit entries, matching the
 legacy page's bounded audit lookup. Recovery and request actions use the
 shared keyboard-operable confirmation dialog; uncertain responses require
 reviewing the refreshed record. Production workforce access is still gated.
+
+Request detail parity follow-up adds the typed checklist (dependency join,
+conditions, SLA, output), action-attempt history and the existing operator
+pre-run approval endpoint. The React UI deliberately leaves manual execute,
+completion and ChatOps links unported until their concurrency and role
+semantics are reconciled. Failed-run resume is now exposed consistently with
+Jinja. Production workforce access and retirement gates remain unchanged.

@@ -53,6 +53,11 @@ test('production proxy verifies identity and forwards only authenticated credent
     }
     const session = await fetch(url + '/api/session', { headers: { Authorization: 'Bearer operator', 'X-User-Email': 'forged' } })
     assert.deepEqual(await session.json(), { role: 'operator', configured: true, email: 'verified-user' })
+    assert.equal((await invoke('GET', '/onboarding-requests/7/action-executions', { 'X-User-Role': 'admin' })).status, 401)
+    assert.equal((await invoke('GET', '/onboarding-requests/7/action-executions', { Authorization: 'Bearer operator' })).status, 200)
+    assert.equal((await invoke('POST', '/onboarding-requests/7/items/2/approve', { 'X-User-Role': 'admin' })).status, 401)
+    assert.equal((await invoke('POST', '/onboarding-requests/7/items/2/approve', { Authorization: 'Bearer operator' })).status, 200)
+    for (const action of ['execute', 'complete']) assert.equal((await invoke('POST', `/onboarding-requests/7/items/2/${action}`, { Authorization: 'Bearer operator' })).status, 400)
     assert.equal((await invoke('POST', '/onboarding-requests/7/definition', { 'X-User-Role': 'admin' })).status, 401)
     assert.equal((await invoke('POST', '/onboarding-requests/not-an-id/definition', { Authorization: 'Bearer operator' })).status, 400)
     const migration = await invoke('POST', '/onboarding-requests/7/definition', { Cookie: 'flowops_ui_session=verified' })

@@ -23,7 +23,7 @@ const rr = (s) => new RegExp(`^${s}$`)
 const GET_PATHS = [
   rr('/health'), rr('/ready'), rr('/command-center/summary'), rr('/command-center/deliveries'), rr('/tickets'), rr(`/tickets/${SEG}`),
   rr('/onboarding-requests'), rr(`/onboarding-requests/${SEG}`),
-  rr(`/onboarding-requests/${SEG}/run`), rr('/workflow-runs'),
+  rr(`/onboarding-requests/${SEG}/run`), rr('/onboarding-requests/[0-9]+/action-executions'), rr('/workflow-runs'),
   rr(`/workflow-runs/${SEG}`),
   rr('/workflow-jobs'), rr(`/workflow-jobs/${SEG}`), rr(`/workflow-jobs/${SEG}/history`),
   rr('/notifications/pending'), rr('/notifications/failed'),
@@ -38,6 +38,7 @@ const OPERATOR_POST = [
   rr(`/tickets/${SEG}/ai-recommendations/apply`),
   rr('/onboarding-requests'), rr(`/onboarding-requests/${SEG}/run`),
   rr('/onboarding-requests/[0-9]+/definition'),
+  rr('/onboarding-requests/[0-9]+/items/[0-9]+/approve'),
   rr(`/workflow-runs/${SEG}/(pause|resume|cancel)`),
   rr(`/workflow-jobs/${SEG}/retry`),
   rr('/notifications/retry'),

@@ -8,7 +8,7 @@ const nullableText = text.nullable()
 const ticket = z.object({ ticket_id: text, requester_id: integer, title: text, status: z.enum(['open', 'closed']), priority: text, category: nullableText, queue: nullableText }).passthrough()
 const history = z.object({ id: integer, action: text, status: text, actor_subject: nullableText, detail: nullableText, created_at: text }).passthrough()
 const ticketDetail = ticket.extend({ description: nullableText, requester_email: nullableText, created_at: nullableText, updated_at: nullableText, closed_at: nullableText, resolution_note: nullableText, history: z.array(history) })
-const checklist = z.object({ id: integer, step: text, step_key: nullableText, queue: text, requires_approval: z.boolean(), status: text, depends_on: z.array(text), overdue: z.boolean(), sla_due_at: nullableText, output: z.record(text, z.unknown()).nullable() }).passthrough()
+const checklist = z.object({ id: integer, step: text, step_key: nullableText, queue: text, requires_approval: z.boolean(), status: text, depends_on: z.array(text), overdue: z.boolean(), sla_due_at: nullableText, output: z.record(text, z.unknown()).nullable(), action: nullableText.optional(), join_mode: z.enum(['all', 'any']).optional(), when: z.array(text).optional(), sla_remaining_minutes: integer.nullable().optional() }).passthrough()
 const attempt = z.object({ id: integer, checklist_item_id: integer, attempt: integer, status: text, error: nullableText, output: z.record(text, z.unknown()).nullable(), scheduled_at: text, started_at: nullableText, completed_at: nullableText }).passthrough()
 const event = z.object({ id: integer, event_type: text, created_at: text, payload: z.record(text, z.unknown()).nullable() }).passthrough()
 const run = z.object({ id: integer, request_id: integer, status: text, definition_key: nullableText, employee_name: nullableText, created_at: text, started_at: nullableText, completed_at: nullableText, checklist: z.array(checklist), steps: z.array(attempt), events: z.array(event) }).passthrough()
@@ -107,6 +107,8 @@ export function responseSchema(method: string, path: string): z.ZodType | undefi
   if (/^\/tickets\/[^/]+\/ai-recommendations\/apply$/.test(path)) return z.object({ ticket, applied: z.array(text) })
   if (/^\/tickets\/[^/]+$/.test(path)) return ticketDetail
   if (path === '/onboarding-requests') return method === 'GET' ? z.array(request) : request
+  if (method === 'GET' && /^\/onboarding-requests\/\d+\/action-executions$/.test(path)) return z.array(actionExecution)
+  if (method === 'POST' && /^\/onboarding-requests\/\d+\/items\/\d+\/approve$/.test(path)) return request
   if (method === 'POST' && /^\/onboarding-requests\/\d+\/definition$/.test(path)) return migration
   if (/^\/onboarding-requests\/[^/]+\/run$/.test(path)) return run
   if (/^\/onboarding-requests\/[^/]+$/.test(path)) return request

@@ -2,14 +2,15 @@ import { useEffect, useRef, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { Play } from 'lucide-react'
 import { usePoll } from '../hooks/usePoll'
-import { api, mutate, progressOf } from '../lib/api'
+import { api, fmtDate, mutate, progressOf } from '../lib/api'
 import { useSession } from '../lib/session'
 import { DataState } from '../components/DataState'
-import { BackLink, PageHeader, ProgressBar } from '../components/Basics'
+import { BackLink, JsonView, PageHeader, ProgressBar } from '../components/Basics'
+import { RecordTable } from '../components/RecordTable'
 import { StatusBadge } from '../components/StatusBadge'
 import { Confirm } from '../components/Confirm'
 
-import type { DefinitionMigration, OnboardingRequest, WorkflowRun } from '../lib/contracts'
+import type { ActionExecution, ChecklistItem, DefinitionMigration, OnboardingRequest, WorkflowRun } from '../lib/contracts'
 
 
 function MigrationPanel({ request, reload }: { request: OnboardingRequest; reload: () => void }) {
@@ -91,6 +92,65 @@ function MigrationPanel({ request, reload }: { request: OnboardingRequest; reloa
   </section>
 }
 
+function RequestChecklist({ request, canApprove, reload }: { request: OnboardingRequest; canApprove: boolean; reload: () => void }) {
+  const [target, setTarget] = useState<number | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+  const errorRef = useRef<HTMLParagraphElement>(null)
+  const noticeRef = useRef<HTMLParagraphElement>(null)
+  const selected = request.checklist.find(step => step.id === target)
+  const eligible = canApprove && selected?.requires_approval === true && selected.status === 'pending'
+  useEffect(() => { if (target !== null && !eligible && !busy) setTarget(null) }, [target, eligible, busy])
+  useEffect(() => { if (error && target === null) errorRef.current?.focus() }, [error, target])
+  useEffect(() => { if (notice && target === null) noticeRef.current?.focus() }, [notice, target])
+  async function approve() {
+    if (!eligible || !selected || busy) return
+    setBusy(true); setError(''); setNotice('')
+    try {
+      const result = await api<OnboardingRequest>('POST', `/onboarding-requests/${request.id}/items/${selected.id}/approve`)
+      if (result.ok && result.data?.id === request.id && result.data.checklist.some(step => step.id === selected.id && step.status === 'approved')) {
+        setNotice('Checklist approval recorded.')
+      } else {
+        setError(result.error || 'Approval outcome could not be confirmed. Review the refreshed checklist before retrying.')
+      }
+      setTarget(null); reload()
+    } finally { setBusy(false) }
+  }
+  return <section className="mt-5" aria-label="Request checklist" aria-busy={busy}>
+    <h2 className="mb-3 font-semibold">Request checklist</h2>
+    <p className="muted mb-3 text-sm">Review dependencies and recorded outputs before starting a run. Once a run exists, use its approval and recovery controls.</p>
+    <RecordTable<ChecklistItem> rows={request.checklist} columns={[
+      {key:'step',header:'Step',render: step => <div><div className="font-medium">{step.step}</div><div className="muted text-xs">{step.step_key}</div></div>},
+      {key:'queue',header:'Queue'},
+      {key:'depends_on',header:'Prerequisites',render: step => <div className="break-words">{step.depends_on.length ? `${step.join_mode ?? 'all'}: ${step.depends_on.join(', ')}` : 'None'}{!!step.when?.length && <div className="muted text-xs">Conditions: {step.when.join(', ')}</div>}</div>},
+      {key:'requires_approval',header:'Approval',render: step => step.requires_approval ? 'Required' : 'Not required'},
+      {key:'status',header:'Status',render: step => <StatusBadge status={step.status}/>},
+      {key:'sla',header:'SLA',render: step => step.overdue ? <StatusBadge status="overdue"/> : fmtDate(step.sla_due_at)},
+      {key:'output',header:'Output',mobileStack:true,render: step => step.output ? <details><summary>Step output</summary><JsonView label="Output" value={step.output}/></details> : '—'},
+      {key:'actions',header:'Actions',render: step => canApprove && step.requires_approval && step.status === 'pending' ? <button className="btn" disabled={busy} onClick={() => { setError(''); setNotice(''); setTarget(step.id) }}>Approve {step.step}</button> : '—'},
+    ]}/>
+    {error && <p ref={errorRef} tabIndex={-1} role="alert" className="mt-3 break-words text-sm">{error}</p>}
+    {notice && <p ref={noticeRef} tabIndex={-1} role="status" className="mt-3 text-sm">{notice}</p>}
+    <Confirm open={target !== null && eligible} onOpenChange={open => !open && setTarget(null)} title="Approve checklist step?" description={selected?.step} confirmLabel="Record approval" busy={busy} onConfirm={approve}/>
+  </section>
+}
+function RequestAttempts({ id }: { id: number }) {
+  const attempts = usePoll<ActionExecution[]>(`/onboarding-requests/${id}/action-executions`)
+  return <section className="mt-5" aria-label="Request action attempts">
+    <h2 className="mb-3 font-semibold">Action attempts</h2>
+    <DataState loading={attempts.loading} error={attempts.error} status={attempts.status} onRetry={attempts.reload}>
+      <RecordTable<ActionExecution> rows={attempts.data ?? []} empty="No action attempts recorded." columns={[
+        {key:'action',header:'Action'}, {key:'checklist_item_id',header:'Checklist item'}, {key:'attempt',header:'Attempt'},
+        {key:'status',header:'Status',render: row => <StatusBadge status={row.status}/>}, {key:'adapter',header:'Adapter'},
+        {key:'started_at',header:'Started',render: row => fmtDate(row.started_at)}, {key:'completed_at',header:'Completed',render: row => fmtDate(row.completed_at)},
+        {key:'error_category',header:'Error category'}, {key:'correlation_id',header:'Correlation ID'},
+        {key:'detail',header:'Detail',mobileStack:true,render: row => <details><summary>Attempt detail</summary><JsonView label="Recorded attempt" value={{ error:row.error_detail, external_reference:row.external_reference, actor:row.actor_subject, duration_ms:row.duration_ms }}/></details>},
+      ]}/>
+    </DataState>
+  </section>
+}
+
 export default function RequestDetail() {
   const { id } = useParams()
   const { configured, role, email } = useSession()
@@ -120,6 +180,7 @@ export default function RequestDetail() {
             </DataState>}
         </section>
       </div>
+      {request.data && String(request.data.id) === id && !request.error && <><RequestChecklist key={`${id}:${role}:${email}`} request={request.data} canApprove={canOperate && noRun && !run.loading} reload={() => {request.reload();run.reload()}}/><RequestAttempts key={`${id}:${email}`} id={request.data.id}/></>}
       {request.data && String(request.data.id) === id && !request.error && <MigrationPanel key={`${request.data.id}:${configured}:${role}:${email}`} request={request.data} reload={request.reload} />}
     </DataState>
     <Confirm open={open && canOperate && noRun && String(request.data?.id) === id} onOpenChange={setOpen} title="Start workflow run?" description="The DAG scheduler will run ready steps and stop at approval gates." confirmLabel="Start run" busy={busy} onConfirm={start} />

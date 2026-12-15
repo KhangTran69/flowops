@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { ChevronDown, ChevronRight, Pause, Play, Square } from 'lucide-react'
 import { usePoll } from '../hooks/usePoll'
@@ -13,17 +13,22 @@ import type { WorkflowRun } from '../lib/contracts'
 export default function RunDetail() {
   const { id } = useParams()
   const { data: run, error, status, loading, reload } = usePoll<WorkflowRun>(`/workflow-runs/${id}`)
-  const { role } = useSession()
+  const { role, configured } = useSession()
   const [expanded, setExpanded] = useState<string | number | null>(null)
   const [confirm, setConfirm] = useState<null | 'pause' | 'resume' | 'cancel'>(null)
   const [busy, setBusy] = useState(false)
   const attempts = run?.steps || []
   const steps = run?.checklist ? run.checklist.map((item) => { const history = attempts.filter((a) => a.checklist_item_id === item.id); const latest = history[history.length - 1]; return { ...item, attempts: history.length, attempts_json: history, error: latest?.error, output: item.output ?? latest?.output } }) : attempts
   const events = run?.events || []
-  const finished = useMemo(() => ['completed', 'failed', 'cancelled'].includes(String(run?.status || '').toLowerCase()), [run])
+  const canControl = configured && role !== 'viewer' && String(run?.id) === id && !error
+  const canPause = canControl && run?.status === 'running'
+  const canResume = canControl && ['paused', 'failed'].includes(run?.status ?? '')
+  const canCancel = canControl && ['running', 'paused', 'failed', 'pending'].includes(run?.status ?? '')
   const retry = useRef<{ operation: string; key: string } | null>(null)
+  const permitted = confirm === 'pause' ? canPause : confirm === 'resume' ? canResume : confirm === 'cancel' ? canCancel : false
+  useEffect(() => { if (!permitted && !busy) setConfirm(null) }, [permitted, busy, id])
   async function action() {
-    if (!confirm) return
+    if (!confirm || !permitted || busy) return
     const operation = `${id}:${confirm}`
     if (!retry.current || retry.current.operation !== operation) retry.current = { operation, key: crypto.randomUUID() }
     setBusy(true); const r = await mutate('POST', `/workflow-runs/${id}/${confirm}`, {}, `Run ${confirm}d.`, retry.current.key); setBusy(false)
@@ -38,10 +43,9 @@ export default function RunDetail() {
         <ProgressBar value={progressOf(run)} />
         <div className="mt-3 flex flex-wrap gap-2">
           <Link className="btn" to={`/requests/${requestOf(run)}`}>Parent request</Link>
-          {!finished && role !== 'viewer' && <>
-            {run?.status === 'paused' ? <button className="btn" onClick={() => setConfirm('resume')}><Play size={14} /> Resume</button> : <button className="btn" onClick={() => setConfirm('pause')}><Pause size={14} /> Pause</button>}
-            <button className="btn btn-danger" onClick={() => setConfirm('cancel')}><Square size={14} /> Cancel</button>
-          </>}
+          {canResume && <button className="btn" onClick={() => setConfirm('resume')}><Play size={14} /> Resume</button>}
+          {canPause && <button className="btn" onClick={() => setConfirm('pause')}><Pause size={14} /> Pause</button>}
+          {canCancel && <button className="btn btn-danger" onClick={() => setConfirm('cancel')}><Square size={14} /> Cancel</button>}
         </div>
       </div>
       <section className="card mb-5">
@@ -55,6 +59,6 @@ export default function RunDetail() {
       </section>
       <section className="card p-4"><h2 className="mb-3 font-semibold">Event timeline</h2>{events.length ? <ol className="space-y-3">{events.map((e: any, i: number) => <li key={e.id ?? i} className="border-l-2 border-[var(--primary)] pl-3"><div className="font-medium">{e.event_type || e.action || 'event'}</div><div className="muted text-xs">{fmtDate(e.created_at || e.timestamp)}</div>{e.payload && <div className="muted text-xs">{txt(e.payload)}</div>}</li>)}</ol> : <p className="muted">No events.</p>}</section>
     </DataState>
-    <Confirm open={confirm !== null} onOpenChange={(v) => !v && setConfirm(null)} title={`${confirm ? confirm[0].toUpperCase() + confirm.slice(1) : ''} run?`} description={confirm === 'cancel' ? 'This cancels queued work and prevents new steps from being scheduled.' : 'This changes the workflow run state.'} confirmLabel={confirm ? confirm[0].toUpperCase() + confirm.slice(1) : 'Confirm'} destructive={confirm === 'cancel'} busy={busy} onConfirm={action} />
+    <Confirm open={confirm !== null && permitted} onOpenChange={(v) => !v && setConfirm(null)} title={`${confirm ? confirm[0].toUpperCase() + confirm.slice(1) : ''} run?`} description={confirm === 'cancel' ? 'This cancels queued work and prevents new steps from being scheduled.' : 'This changes the workflow run state.'} confirmLabel={confirm ? confirm[0].toUpperCase() + confirm.slice(1) : 'Confirm'} destructive={confirm === 'cancel'} busy={busy} onConfirm={action} />
   </>
 }
