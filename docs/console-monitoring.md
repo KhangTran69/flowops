@@ -261,3 +261,18 @@ with 1017 passed, 96 skipped and 88.22% application coverage.
 The integrated provider replay and protected-release safeguards are included.
 This is offline/isolated validation; the protected Entra, manual WCAG,
 representative staging and native/live provider acceptance requirements remain open.
+
+## December 15 review candidate
+
+PR #163 at `12dff35` passed [CI 49480681226](https://github.com/KhangTran69/flowops/actions/runs/49480681226)
+(14/14 jobs, 1024 passed, 96 skipped, 88.22% coverage). Its
+success does not authorize deployment or imply the subsequent candidate is green.
+
+The integration candidate extends the protected synthetic signed-session browser
+test with migration preview/apply, direct missing-CSRF denial and forged-role
+cross-tenant denial, using only the dedicated disposable CI SQLite database
+and simulated adapters. It also reconciles the hourly canary's pinned version,
+dependency edges, step attempt identities and event ordering. These changes
+require terminal CI on the combined revision. They do not establish real Entra
+sign-in, staging latency, manual WCAG compliance or production canary operation.
+The protected workforce browser gate remains unchanged.
