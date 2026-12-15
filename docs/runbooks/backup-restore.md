@@ -134,3 +134,12 @@ integrity evidence, not a production disaster recovery exercise.
 If a release or migration fails, stop writes, retain the original backup and
 image identifiers, review the migration state, and validate a separate
 restored copy. Never attempt a destructive downgrade on the live database.
+
+The extended disposable rehearsal creates independent synthetic alert sender
+and receiver databases on the temporary restore server, commits a receiver
+receipt while leaving the sender lease interrupted, dumps and restores both
+into separate fresh databases, and verifies lease preservation, takeover,
+same-event receipt replay, and final sender delivery. The original synthetic
+sender remains pending with its original attempt. This does not seed the
+running application's source database or modify the existing 0016 roundtrip.
+The new timing and PASS evidence require the Docker CI job.
