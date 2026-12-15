@@ -80,6 +80,12 @@ method/path allowlist. Network and identity verification failures are denied.
   execution attempts. Progress counts successful checklist completions.
 - GET /workflow-definitions/{key}/diff?from=&to= compares immutable versions;
   definition operations remain global-admin-only.
+- Request detail exposes POST /onboarding-requests/{id}/definition to authorized
+  operators for a pinned request. Preview lists additions, removals, changes
+  and current statuses. Applying requires confirmation and the original pinned
+  version; a conflicting migration returns 409 and requires a new preview.
+  Backend tenant, publication and execution-ledger checks still apply. A preview
+  is informational and does not reserve a workflow or authorize its execution.
 - POST /workflow-runs/{id}/steps/{item_id}/approve or /reject requires an
   administrator, a pending approval, an active run, and a reason.
 - GET /command-center/summary provides tenant-scoped totals independent of
