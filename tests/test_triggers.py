@@ -808,6 +808,7 @@ def test_trigger_receipt_failure_retry_cancel_and_replay(session, client):
     session.expire_all()
     assert session.get(db.TriggerDeliveryRecord, rid).status == "failed"
     assert session.get(db.TriggerDeliveryRecord, rid).processed_at is not None
+    assert 'flowops_trigger_receipts{status="failed"} 1\n' in client.get("/metrics").text
     trigger.mapping_json = original_mapping
     session.commit()
     assert client.post(f"/workflow-jobs/{jid}/retry").status_code == 200
@@ -818,6 +819,9 @@ def test_trigger_receipt_failure_retry_cancel_and_replay(session, client):
     session.expire_all()
     assert session.get(db.TriggerDeliveryRecord, rid).status == "succeeded"
     assert session.get(db.TriggerDeliveryRecord, rid).error is None
+    metrics = client.get("/metrics").text
+    assert 'flowops_trigger_receipts{status="failed"} 0\n' in metrics
+    assert 'flowops_trigger_receipts{status="succeeded"} 1\n' in metrics
 
     cancelled = triggers.record_delivery(session, trigger.key, "cancelled", body, status="queued")
     payload.update(delivery_id=cancelled.id, event_id=cancelled.event_id)
