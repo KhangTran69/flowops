@@ -181,9 +181,16 @@ def test_postgres_ledger_replays_after_definition_migration(client, monkeypatch)
     assert calls == ["recover_laptop"]
 
     migrated = client.post(
-        f"/onboarding-requests/{checklist_id}/definition", json={"version": 2, "dry_run": False}
+        f"/onboarding-requests/{checklist_id}/definition",
+        json={"version": 2, "dry_run": False, "expected_from_version": 1},
     )
     assert migrated.status_code == 200, migrated.text
+    stale = client.post(
+        f"/onboarding-requests/{checklist_id}/definition",
+        json={"version": 1, "dry_run": False, "expected_from_version": 1},
+    )
+    assert stale.status_code == 409, stale.text
+    assert "Preview the migration again" in stale.json()["detail"]
     current = client.get(f"/onboarding-requests/{checklist_id}").json()
     assert current["definition_version"] == 2
     retained = next(item for item in current["checklist"] if item["step_key"] == "recover_laptop")
