@@ -276,3 +276,8 @@ dependency edges, step attempt identities and event ordering. These changes
 require terminal CI on the combined revision. They do not establish real Entra
 sign-in, staging latency, manual WCAG compliance or production canary operation.
 The protected workforce browser gate remains unchanged.
+
+The combined candidate additionally incorporates #168's public-table and
+sequence reconciliation before migration replay and partial-scrape / failed-job
+Prometheus alert tests. These are pending exact-revision CI and do not establish
+protected staging recovery or external alert delivery.
