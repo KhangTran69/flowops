@@ -109,3 +109,37 @@ def test_postgres_sla_timer_uses_database_clock(client, monkeypatch, skew_hours)
         session.commit()
         assert timers.fire_due(session) == []
         assert "flowops_overdue_sla_timers 0\n" in client.get("/metrics").text
+
+
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_postgres_release_lock_owns_migration_session_and_releases_on_failure(client, monkeypatch, interrupted):
+    from types import SimpleNamespace
+
+    from sqlalchemy import text
+
+    from scripts import release_preflight as release
+
+    lock = text("SELECT pg_try_advisory_lock(:key)")
+    unlock = text("SELECT pg_advisory_unlock(:key)")
+    params = {"key": release.RELEASE_LOCK_ID}
+
+    def upgrade(config, target):
+        assert target == "head"
+        owner = config.attributes["connection"]
+        assert owner.execute(text("SELECT pg_backend_pid()")).scalar_one() > 0
+        with db.engine.connect() as competing:
+            assert competing.execute(lock, params).scalar_one() is False
+        if interrupted:
+            raise RuntimeError("synthetic migration interruption")
+
+    monkeypatch.setattr(release.command, "upgrade", upgrade)
+    monkeypatch.setattr(release.ScriptDirectory, "from_config", lambda _: SimpleNamespace(get_heads=lambda: ["head"]))
+    monkeypatch.setattr(release.MigrationContext, "configure", lambda _: SimpleNamespace(get_current_heads=lambda: ("head",)))
+    if interrupted:
+        with pytest.raises(RuntimeError, match="synthetic migration interruption"):
+            release._migrate_locked(POSTGRES_URL)
+    else:
+        release._migrate_locked(POSTGRES_URL)
+    with db.engine.connect() as next_owner:
+        assert next_owner.execute(lock, params).scalar_one() is True
+        assert next_owner.execute(unlock, params).scalar_one() is True
