@@ -13,7 +13,7 @@ from sqlalchemy import select
 
 from scripts import alert_gateway
 from src import alert_delivery as alerts
-from src import db
+from src import api, db
 
 AT = datetime(2026, 12, 15, tzinfo=timezone.utc)
 DESTINATION = "https://receiver.example.test/alerts/receipt"
@@ -262,3 +262,30 @@ def test_worker_sends_and_finalizes(database):
     assert alerts.run_once(DESTINATION, EGRESS, transport=httpx.MockTransport(accepted)) == "delivered"
     assert alerts.run_once(DESTINATION, EGRESS) is None
     assert state(event_id).status == "delivered"
+
+def test_escalation_metric_clears_after_operator_reconciliation(database):
+    event_id = seed()
+    claimed = claim()
+    assert finish(claimed, alerts.Outcome(False, "receiver_rejected", True)) == "escalated"
+    with TestClient(api.app) as client:
+        assert 'flowops_alert_deliveries{status="escalated"} 1\n' in client.get("/metrics").text
+        with db.SessionLocal() as session:
+            assert alerts.requeue(session, event_id, DESTINATION, "operator", AT)
+        assert 'flowops_alert_deliveries{status="escalated"} 0\n' in client.get("/metrics").text
+
+
+def test_oversized_and_duplicate_acknowledgments_fail_closed(database):
+    seed()
+    claimed = claim()
+    for payload in (b"x" * (alerts.MAX_RECEIPT + 1), b'{"status":"accepted","status":"replayed"}'):
+        with httpx.Client(transport=httpx.MockTransport(lambda _, raw=payload: httpx.Response(200, content=raw))) as client:
+            assert not alerts.send(client, claimed, DESTINATION, EGRESS).accepted
+
+
+def test_atomic_batch_rejects_bad_alert_without_partial_custody(database):
+    body = batch()
+    body["alerts"].append({**body["alerts"][0], "fingerprint": "invalid"})
+    with TestClient(alert_gateway.create_app(CONFIG)) as relay:
+        assert relay.post("/alerts/intake", json=body, headers=headers(INGRESS)).status_code == 422
+    with db.SessionLocal() as session:
+        assert session.query(db.AlertDeliveryRecord).count() == 0

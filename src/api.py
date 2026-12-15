@@ -380,6 +380,15 @@ def metrics_endpoint(
         f'flowops_workforce_automation_attention{{kind="failed"}} {failed_workforce}',
         f'flowops_workforce_automation_attention{{kind="callback_overdue"}} {overdue_callbacks}',
     ])
+    alert_rows = dict(session.execute(
+        select(db.AlertDeliveryRecord.status, func.count()).group_by(db.AlertDeliveryRecord.status)
+    ).all())
+    lines.extend([
+        "# HELP flowops_alert_deliveries Durable alert handoffs by current state",
+        "# TYPE flowops_alert_deliveries gauge",
+    ])
+    for state in ("pending", "delivered", "escalated"):
+        lines.append(f'flowops_alert_deliveries{{status="{state}"}} {alert_rows.get(state, 0)}')
     triage_counts, apply_counts, provider_errors = metrics.snapshot_ai()
     lines.extend(
         [

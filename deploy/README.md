@@ -170,3 +170,9 @@ A disconnected database session cannot leave a separate migration connection
 running under a lost lock. The disposable regression suite checks contention
 and release on a simulated migration interruption. Real protected release
 acceptance remains separate.
+
+The optional durable alert relay and receiver are separate private services
+with separate custody databases and credentials. They are not included in the
+public demo's default processes; use the [alert runbook](../docs/runbooks/durable-alerts.md)
+for authorized setup. Migration 0019 refuses destructive downgrade when either
+ledger has rows: retain custody or restore a verified backup under approval.

@@ -150,7 +150,7 @@ def receipt(session, envelope, now=None):
     return {"event_id": event_id, "status": "accepted" if created else "replayed"}
 
 
-def _escalate(session, row_id, event_id, at, reason):
+def _escalate(session, row_id, event_id, reason):
     db.log_execution(session, run_id=uuid.uuid4().hex[:12], action="alert.delivery_escalated",
                      status="failure", detail=f"alert #{row_id}: {reason}",
                      actor_subject="alert-relay", correlation_id=event_id)
@@ -186,16 +186,16 @@ def claim(session, now=None):
             session.commit()
             return None
         if candidate.attempts >= candidate.attempt_limit:
-            changed = session.execute(update(row).where(row.id == candidate.id, _due(at)).values(
+            changed = session.execute(update(row).execution_options(synchronize_session=False).where(row.id == candidate.id, _due(at)).values(
                 status="escalated", owner_token=None, lease_until=None, next_attempt_at=None,
                 updated_at=at, last_error="abandoned_attempt_budget",
             )).rowcount
             if changed:
-                _escalate(session, candidate.id, candidate.event_id, at, "abandoned_attempt_budget")
+                _escalate(session, candidate.id, candidate.event_id, "abandoned_attempt_budget")
             session.commit()
             continue
         owner = uuid.uuid4().hex
-        result = session.execute(update(row).where(row.id == candidate.id, _due(at)).values(
+        result = session.execute(update(row).execution_options(synchronize_session=False).where(row.id == candidate.id, _due(at)).values(
             owner_token=owner, lease_until=at + timedelta(seconds=LEASE_SECONDS),
             attempts=row.attempts + 1, updated_at=at,
         ).returning(row.id, row.event_id, row.payload_json, row.destination_digest, row.attempts, row.attempt_limit)).one_or_none()
@@ -219,7 +219,7 @@ def finish(session, claimed, outcome, now=None):
     terminal = outcome.permanent or claimed.attempts >= claimed.limit
     status = "delivered" if outcome.accepted else "escalated" if terminal else "pending"
     delay = min(300, 5 * 2 ** min(6, claimed.attempts - 1))
-    changed = session.execute(update(row).where(
+    changed = session.execute(update(row).execution_options(synchronize_session=False).where(
         row.id == claimed.id, row.status == "pending", row.owner_token == claimed.owner, row.lease_until > at,
     ).values(
         status=status, owner_token=None, lease_until=None, updated_at=at,
@@ -230,7 +230,7 @@ def finish(session, claimed, outcome, now=None):
         session.rollback()
         return None
     if status == "escalated":
-        _escalate(session, claimed.id, claimed.event_id, at, outcome.reason)
+        _escalate(session, claimed.id, claimed.event_id, outcome.reason)
     session.commit()
     return status
 
@@ -292,7 +292,7 @@ def requeue(session, event_id, destination, actor, now=None):
     """Explicit operator reconciliation; grant one attempt without changing identity."""
     row = db.AlertDeliveryRecord
     at = lease_clock.sample(session, now)
-    changed = session.execute(update(row).where(
+    changed = session.execute(update(row).execution_options(synchronize_session=False).where(
         row.event_id == event_id, row.status == "escalated", row.destination_digest == digest(destination),
     ).values(status="pending", attempt_limit=row.attempts + 1, next_attempt_at=at, updated_at=at)).rowcount
     if changed:
