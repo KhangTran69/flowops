@@ -165,13 +165,26 @@ START="$(now)"
 digest_sql() {
   printf "SELECT md5(COALESCE(string_agg(row_hash, ',' ORDER BY row_hash), '')) FROM (SELECT md5(to_jsonb(t)::text) AS row_hash FROM %s t) hashes" "$1"
 }
-for table in "${TABLES[@]}"; do
-  sql="$(digest_sql "$table")"
+# Discover every public application table, including newly added durability
+# ledgers. Quote identifiers in PostgreSQL before interpolating them.
+TABLE_INVENTORY_SQL="SELECT quote_ident(tablename) FROM pg_tables WHERE schemaname='public' ORDER BY tablename COLLATE \"C\""
+source_tables="$(docker compose exec -T postgres psql -U flowops -d flowops -v ON_ERROR_STOP=1 -tAc "$TABLE_INVENTORY_SQL")"
+target_tables="$(docker exec "$REHEARSAL_CONTAINER" psql -U flowops -d flowops -v ON_ERROR_STOP=1 -tAc "$TABLE_INVENTORY_SQL")"
+[[ -n "$source_tables" && "$source_tables" == "$target_tables" ]] || { echo "Restored table inventory mismatch." >&2; exit 1; }
+while IFS= read -r table; do
+  sql="$(digest_sql "public.$table")"
   source_digest="$(docker compose exec -T postgres psql -U flowops -d flowops -v ON_ERROR_STOP=1 -tAc "$sql")"
   target_digest="$(docker exec "$REHEARSAL_CONTAINER" psql -U flowops -d flowops -v ON_ERROR_STOP=1 -tAc "$sql")"
   [[ "$source_digest" == "$target_digest" ]] || { echo "Content digest mismatch: $table" >&2; exit 1; }
-done
+done <<< "$source_tables"
+# Sequence configuration and persisted allocation position matter even when
+# table rows match: a stale sequence can collide with restored primary keys.
+SEQUENCE_SQL="SELECT md5(COALESCE(string_agg(to_jsonb(s)::text, ',' ORDER BY sequencename COLLATE \"C\"), '')) FROM pg_sequences s WHERE schemaname='public'"
+source_sequences="$(docker compose exec -T postgres psql -U flowops -d flowops -v ON_ERROR_STOP=1 -tAc "$SEQUENCE_SQL")"
+target_sequences="$(docker exec "$REHEARSAL_CONTAINER" psql -U flowops -d flowops -v ON_ERROR_STOP=1 -tAc "$SEQUENCE_SQL")"
+[[ "$source_sequences" == "$target_sequences" ]] || { echo "Restored sequence state mismatch." >&2; exit 1; }
 echo "  CONTENT_INTEGRITY: PASS"
+echo "  SEQUENCE_INTEGRITY: PASS"
 # A failed SQL restore transaction must return nonzero and roll back. The
 # injected row exists only inside the disposable target transaction.
 if printf "%s\n" "BEGIN; CREATE TABLE flowops_rehearsal_failure_probe(id integer); SELECT 1/0; COMMIT;" | \
@@ -237,6 +250,8 @@ PY
   echo "commit: ${GIT_SHA}"
   echo "result: PASS"
   echo "pre_migration_content_integrity: PASS"
+  echo "pre_migration_public_table_inventory: PASS"
+  echo "pre_migration_sequence_integrity: PASS"
   echo "injected_restore_transaction_rollback: PASS"
   echo "tables_reconciled: ${TABLES[*]}"
   echo "alembic_version_after_replay: ${restored_version}"

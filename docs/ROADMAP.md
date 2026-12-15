@@ -23,6 +23,24 @@ work lands. It is the source of truth for *what is next*; the
   1017 passed, 96 skipped, 88.22% application coverage (87% floor).
   Protected environment acceptance and external release gates remain open.
 
+
+## Verified migration preview and candidate integration — 2026-12-15
+
+- [PR #163](https://github.com/KhangTran69/flowops/pull/163), exact revision
+  `12dff35b6f1af26c132f7729a01931ca01b1f3b9`, passed 14/14 CI jobs in
+  [run 49480681226](https://github.com/KhangTran69/flowops/actions/runs/49480681226):
+  1,024 passed, 96 skipped, 88.22% application coverage (87% minimum).
+- The combined review candidate incorporates #164 React migration controls,
+  #165 native authoring preflight, #167 checkpoint integrity, and #166 canary
+  reconciliation. Earlier #164 runs failed on the missing additive OpenAPI
+  migration precondition; the corrected snapshot includes it. The combined
+  candidate still requires its own terminal CI evidence.
+- Candidate recovery improvements compare every public table and sequence
+  metadata before migration replay, and add monitoring rules and regression
+  fixtures for a partial scrape outage and failed workflow jobs. These are
+  proposed synthetic safeguards, not protected staging acceptance or evidence
+  of durable external alert delivery. No release gate is lifted.
+
 ## Verified integration evidence — 2026-12-14
 
 - [PR #155, CI 49093163225](https://github.com/KhangTran69/flowops/actions/runs/49093163225) at `93c14c4`, [#156, CI 49093341333](https://github.com/KhangTran69/flowops/actions/runs/49093341333) at `92643f8`, and [#157, CI 49093439571](https://github.com/KhangTran69/flowops/actions/runs/49093439571) at `c559fb7` each passed all 14 jobs. The last coverage job recorded 999 passed, 94 skipped, 88.18% application coverage. These establish offline regression and isolated browser evidence, not protected staging or manual WCAG acceptance.

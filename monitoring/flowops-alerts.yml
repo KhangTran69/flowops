@@ -9,6 +9,20 @@ groups:
           severity: warning
         annotations:
           summary: "FlowOps metrics scrape is unavailable"
+      - alert: FlowOpsMetricsReplicaUnavailable
+        expr: min(up{job="flowops-app"}) == 0 and max(up{job="flowops-app"}) == 1
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "A FlowOps metrics replica is unavailable"
+      - alert: FlowOpsFailedWorkflowJob
+        expr: max(flowops_workflow_jobs{status="failed"}) > 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Failed workflow jobs require reconciliation"
       - alert: FlowOpsHighHttpErrorRate
         expr: |
           (sum(rate(flowops_http_requests_total{status=~"5.."}[5m]))
