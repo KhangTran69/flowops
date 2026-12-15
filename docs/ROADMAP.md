@@ -45,6 +45,11 @@ work lands. It is the source of truth for *what is next*; the
   proposed synthetic safeguards, not protected staging acceptance or evidence
   of durable external alert delivery. No release gate is lifted.
 
+The follow-up candidate adds workforce task filtering, recent automation-error
+visibility and accessible action confirmation, plus rejection of exponent-overflow
+JSON in provider pages and incremental checkpoints. Its browser and offline
+regressions require CI; this does not release workforce browser access.
+
 ## Verified integration evidence — 2026-12-14
 
 - [PR #155, CI 49093163225](https://github.com/KhangTran69/flowops/actions/runs/49093163225) at `93c14c4`, [#156, CI 49093341333](https://github.com/KhangTran69/flowops/actions/runs/49093341333) at `92643f8`, and [#157, CI 49093439571](https://github.com/KhangTran69/flowops/actions/runs/49093439571) at `c559fb7` each passed all 14 jobs. The last coverage job recorded 999 passed, 94 skipped, 88.18% application coverage. These establish offline regression and isolated browser evidence, not protected staging or manual WCAG acceptance.

@@ -232,3 +232,10 @@ request after migration preserves its focused success announcement; a changed
 pinned version invalidates an outstanding preview. Request-start and migration
 controls require a verified administrator or operator session; the backend
 continues to enforce the actual actor and tenant permissions.
+
+The local workforce task list now exposes the existing server-side status,
+assignee and overdue filters, resetting pagination on a filter change. The
+automation page shows errors from the latest 100 audit entries, matching the
+legacy page's bounded audit lookup. Recovery and request actions use the
+shared keyboard-operable confirmation dialog; uncertain responses require
+reviewing the refreshed record. Production workforce access is still gated.
