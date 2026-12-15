@@ -144,10 +144,14 @@ this mapping; it is not an imported or executed native workflow.
 The [WDL definition](signed-hr-trigger.definition.json) contains the HTTP action,
 explicit no-retry policy, secure inputs/outputs, receipt parser and conditional
 response paths. It is an authoring candidate, not a solution ZIP or an enabled
-trigger. Bind BridgeUri to the approved fixed HTTPS runner /bridge/hr endpoint
-and BridgeIngress through a managed secret reference in the isolated solution.
-Require Microsoft Entra OAuth for the HTTP request trigger and restrict it to
-the authorized producer principal(s) before enabling it. Review the actual
+trigger. Bind BridgeHost to the approved runner hostname, BridgeUri to its exact HTTPS
+/bridge/hr endpoint, and BridgeIngress through a managed secret reference in
+the isolated solution. The definition checks these bindings before the HTTP
+action. In the saved trigger's authentication settings select specific users
+in the tenant and enter the authorized producer principal object IDs; an empty
+allowlist is not acceptable. Reject missing, wrong-tenant and unauthorized
+producer tokens before enabling the flow. See the official OAuth trigger
+configuration guide: https://learn.microsoft.com/en-us/power-automate/oauth-authentication. Review the actual
 saved designer definition, secure run history, redirect behavior and every
 failure branch before activation. Do not deploy an anonymous request trigger.
 Use the shared sandbox acceptance matrix and export from the actual workspace.

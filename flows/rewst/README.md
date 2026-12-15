@@ -73,8 +73,15 @@ this mapping; it is not an imported or executed native workflow.
 
 ### Workflow builder task definition
 
-The [builder fields](signed-hr-trigger.builder.json) specify the Core HTTP
-Request task and the [receipt condition](receipt-accepted.jinja) is executable
+The [builder fields](signed-hr-trigger.builder.json) specify the disabled Core Webhook trigger and Core HTTP
+Request task. Configure POST only, a managed distinct producer secret in the
+Secret key setting, and reject missing or incorrect x-rewst-secret values.
+The trigger returns a Rewst intake acknowledgment, not a FlowOps receipt;
+check the workflow result independently. The native request context places
+the original input at CTX.body. The [input condition](event-valid.jinja)
+rejects malformed envelopes before submission and forwards the complete body
+without dropping unexpected fields; the bridge still validates field values.
+The [receipt condition](receipt-accepted.jinja) is executable
 Jinja for the normalized HTTP task result. Use a restricted organization and
 an authenticated producer through the approved ingress integration. Bind a
 managed credential, disable redirects and automatic retry, hide task input

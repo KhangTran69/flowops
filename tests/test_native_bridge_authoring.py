@@ -17,15 +17,43 @@ def test_power_automate_definition_uses_shared_input_and_managed_http_action():
     definition = load("power-automate/signed-hr-trigger.definition.json")
     assert definition["triggers"]["Receive_HR"]["inputs"]["schema"] == load("signed-hr-event.schema.json")
     assert definition["parameters"]["BridgeIngress"]["type"] == "SecureString"
-    action = definition["actions"]["Submit"]
+    configuration = definition["actions"]["Check_configuration"]
+    assert definition["parameters"]["BridgeHost"]["type"] == "String"
+    assert configuration["else"]["actions"]["Invalid_configuration"]["inputs"]["statusCode"] == 503
+    assert {"equals": ["@uriHost(parameters('BridgeUri'))", "@parameters('BridgeHost')"]} in configuration["expression"]["and"]
+    assert {"equals": ["@parameters('BridgeUri')", "@concat('https://', parameters('BridgeHost'), '/bridge/hr')"]} in configuration["expression"]["and"]
+    assert {"greaterOrEquals": ["@length(trim(parameters('BridgeIngress')))", 32]} in configuration["expression"]["and"]
+    action = configuration["actions"]["Submit"]
     assert action["inputs"]["uri"] == "@parameters('BridgeUri')"
     assert action["inputs"]["body"] == "@triggerBody()"
     assert action["inputs"]["retryPolicy"] == {"type": "none"}
     assert action["operationOptions"] == "DisableAsyncPattern"
     assert action["runtimeConfiguration"]["secureData"]["properties"] == ["inputs", "outputs"]
-    branches = definition["actions"]["Check_HTTP"]
+    branches = configuration["actions"]["Check_HTTP"]
     assert branches["actions"]["Invalid_receipt"]["inputs"]["statusCode"] == 503
     assert branches["actions"]["Validate_receipt"]["actions"]["Accepted"]["inputs"]["statusCode"] == 202
+
+
+@pytest.mark.parametrize(("body", "expected"), [
+    ({"event_id": "hire-1", "data": {"name": "Test Hire", "email": "test@example.test", "department": "IT"}}, True),
+    ({"event_id": "hire-1", "tenant_key": "other", "data": {}}, False),
+    ({"event_id": "hire-1", "data": {"name": "Test Hire", "email": "test@example.test", "department": "IT", "role": "admin"}}, False),
+    ({"event_id": True, "data": {"name": "Test Hire", "email": "test@example.test", "department": "IT"}}, False),
+    ({"event_id": "hire-1", "data": {"name": " ", "email": "test@example.test", "department": "IT"}}, False),
+    ({"event_id": "hire-1", "data": []}, False),
+    (None, False),
+])
+def test_rewst_native_webhook_envelope_preserves_original_body(body, expected):
+    config = load("rewst/signed-hr-trigger.builder.json")
+    assert config["trigger"]["enabled"] is False
+    assert config["trigger"]["parameters"]["Allowed methods"] == ["POST"]
+    assert config["trigger"]["parameters"]["Wait for results"] is False
+    assert config["trigger"]["parameters"]["Secret key"]
+    assert config["task"]["fields"]["JSON"] == "{{ CTX.body }}"
+    template = Environment(undefined=StrictUndefined).from_string(
+        (FLOWS / "rewst" / config["preflight"]["customConditionFile"]).read_text()
+    )
+    assert template.render(CTX={"body": body}).strip() == str(expected)
 
 
 @pytest.mark.parametrize(("result", "expected"), [
