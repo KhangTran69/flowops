@@ -22,13 +22,22 @@ function MigrationPanel({ request, reload }: { request: OnboardingRequest; reloa
   const [notice, setNotice] = useState('')
   const errorRef = useRef<HTMLParagraphElement>(null)
   const resultRef = useRef<HTMLHeadingElement>(null)
+  const noticeRef = useRef<HTMLParagraphElement>(null)
   useEffect(() => { if (error && !open) errorRef.current?.focus() }, [error, open])
-  useEffect(() => { if (preview) resultRef.current?.focus() }, [preview])
+  useEffect(() => { if (notice && !open) noticeRef.current?.focus() }, [notice, open])
   const version = Number(target)
   const current = request.definition_version
   const allowed = configured && (role === 'admin' || role === 'operator')
   const valid = current !== null && Number.isSafeInteger(version) && version > 0 && version !== current
-  const ready = allowed && valid && preview?.from_version === current && preview?.to_version === version && preview.dry_run
+  const visiblePreview = allowed && valid && preview?.from_version === current && preview?.to_version === version && preview.dry_run ? preview : null
+  const ready = visiblePreview !== null
+  useEffect(() => { if (visiblePreview) resultRef.current?.focus() }, [visiblePreview])
+  useEffect(() => {
+    if (preview && !visiblePreview) {
+      setPreview(null); setOpen(false)
+      if (allowed) setError('Pinned definition version changed. Preview the migration again.')
+    }
+  }, [allowed, preview, visiblePreview])
   const path = `/onboarding-requests/${request.id}/definition`
   async function inspect() {
     if (!allowed || !valid || busy) return
@@ -49,7 +58,7 @@ function MigrationPanel({ request, reload }: { request: OnboardingRequest; reloa
     try {
       const r = await api<DefinitionMigration>('POST', path, { body: { version, dry_run: false, expected_from_version: current } })
       if (r.ok && r.data && !r.data.dry_run && r.data.from_version === current && r.data.to_version === version) {
-        setNotice('Migration applied. Refreshing the pinned version.')
+        setNotice(`Migration applied to version ${version}.`)
       } else {
         setError(r.error || 'Migration outcome could not be confirmed. Refresh and preview again before retrying.')
       }
@@ -66,17 +75,17 @@ function MigrationPanel({ request, reload }: { request: OnboardingRequest; reloa
         <label><span className="label">Target version</span><input className="input" type="number" min={1} step={1} value={target} disabled={busy} onChange={e => { setTarget(e.target.value); setPreview(null); setError(''); setNotice('') }} /></label>
         <button className="btn" onClick={inspect} disabled={!valid || busy}>Preview migration</button>
       </div>
-      {preview && <div className="mt-4">
-        <h3 ref={resultRef} tabIndex={-1} className="font-medium">Migration preview: v{preview.from_version} to v{preview.to_version}</h3>
+      {visiblePreview && <div className="mt-4">
+        <h3 ref={resultRef} tabIndex={-1} className="font-medium">Migration preview: v{visiblePreview.from_version} to v{visiblePreview.to_version}</h3>
         <dl className="mt-2 grid gap-3 sm:grid-cols-3">
-          {([['Added', preview.added], ['Removed', preview.removed], ['Changed', preview.changed]] as const).map(([label, items]) => <div key={label}><dt className="label">{label}</dt><dd className="break-words">{items.join(', ') || 'None'}</dd></div>)}
+          {([['Added', visiblePreview.added], ['Removed', visiblePreview.removed], ['Changed', visiblePreview.changed]] as const).map(([label, items]) => <div key={label}><dt className="label">{label}</dt><dd className="break-words">{items.join(', ') || 'None'}</dd></div>)}
         </dl>
         <h4 className="mt-3 font-medium">Current step statuses</h4>
-        <ul className="mt-1 text-sm">{Object.entries(preview.statuses).map(([key, status]) => <li key={key} className="break-words">{key}: {status}</li>)}</ul>
+        <ul className="mt-1 text-sm">{Object.entries(visiblePreview.statuses).map(([key, status]) => <li key={key} className="break-words">{key}: {status}</li>)}</ul>
         <button className="btn btn-primary mt-4" disabled={!ready || busy} onClick={() => setOpen(true)}>Apply migration</button>
       </div>}
       {error && <p ref={errorRef} tabIndex={-1} role="alert" className="mt-3 break-words text-sm">{error}</p>}
-      {notice && <p role="status" className="mt-3 text-sm">{notice}</p>}
+      {notice && <p ref={noticeRef} tabIndex={-1} role="status" className="mt-3 text-sm">{notice}</p>}
       <Confirm open={open} onOpenChange={setOpen} title="Apply workflow migration?" description={`Move this request from version ${current} to ${version}. Existing execution safeguards still apply.`} confirmLabel="Apply migration" busy={busy} confirmDisabled={!ready} onConfirm={apply} />
     </>}
   </section>
@@ -84,11 +93,15 @@ function MigrationPanel({ request, reload }: { request: OnboardingRequest; reloa
 
 export default function RequestDetail() {
   const { id } = useParams()
+  const { configured, role, email } = useSession()
+  const canOperate = configured && (role === 'admin' || role === 'operator')
   const request = usePoll<OnboardingRequest>(`/onboarding-requests/${id}`)
   const run = usePoll<WorkflowRun>(`/onboarding-requests/${id}/run`)
   const [open, setOpen] = useState(false); const [busy, setBusy] = useState(false)
   const noRun = run.status === 404
+  useEffect(() => { setOpen(false) }, [id, canOperate, email])
   async function start() {
+    if (!canOperate || busy || !noRun || String(request.data?.id) !== id) return
     setBusy(true); const r = await mutate('POST', `/onboarding-requests/${id}/run`, {}, 'Workflow run started.'); setBusy(false)
     if (r.ok) { setOpen(false); run.reload() }
   }
@@ -101,14 +114,14 @@ export default function RequestDetail() {
           {[['Employee', request.data?.employee_name], ['Email', request.data?.employee_email], ['Department', request.data?.department], ['Type', request.data?.request_type], ['Effective date', request.data?.start_date]].map(([k, v]) => <div key={String(k)}><dt className="label">{k}</dt><dd>{v || '—'}</dd></div>)}
         </dl></section>
         <section className="card p-4"><h2 className="mb-3 font-semibold">Workflow run</h2>
-          {noRun ? <><p className="muted mb-3">No run has been started for this request.</p><button className="btn btn-primary" onClick={() => setOpen(true)}><Play size={14} /> Start run</button></> :
+          {noRun ? <><p className="muted mb-3">No run has been started for this request.</p>{canOperate && String(request.data?.id) === id && <button className="btn btn-primary" onClick={() => setOpen(true)}><Play size={14} /> Start run</button>}</> :
             <DataState loading={run.loading} error={run.error} status={run.status} onRetry={run.reload}>
               {run.data && <><div className="mb-2 flex items-center justify-between"><Link className="font-medium underline" to={`/runs/${run.data.id}`}>Run #{run.data.id}</Link><StatusBadge status={run.data.status} /></div><ProgressBar value={progressOf(run.data)} /><div className="muted mt-2 text-sm">{Math.round(progressOf(run.data))}% complete</div><Link className="btn mt-3" to={`/runs/${run.data.id}`}>Open run</Link></>}
             </DataState>}
         </section>
       </div>
-      {request.data && String(request.data.id) === id && !request.error && <MigrationPanel key={`${request.data.id}:${request.data.definition_version}`} request={request.data} reload={request.reload} />}
+      {request.data && String(request.data.id) === id && !request.error && <MigrationPanel key={`${request.data.id}:${configured}:${role}:${email}`} request={request.data} reload={request.reload} />}
     </DataState>
-    <Confirm open={open} onOpenChange={setOpen} title="Start workflow run?" description="The DAG scheduler will run ready steps and stop at approval gates." confirmLabel="Start run" busy={busy} onConfirm={start} />
+    <Confirm open={open && canOperate && noRun && String(request.data?.id) === id} onOpenChange={setOpen} title="Start workflow run?" description="The DAG scheduler will run ready steps and stop at approval gates." confirmLabel="Start run" busy={busy} onConfirm={start} />
   </>
 }

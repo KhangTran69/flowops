@@ -23,6 +23,11 @@ test('request migration schema rejects malformed previews', () => {
   assert(!schema.safeParse({ ...preview, dry_run: 'true' }).success)
   assert(!schema.safeParse({ ...preview, to_version: 0 }).success)
   assert(!schema.safeParse({ ...preview, statuses: [] }).success)
+  assert(!schema.safeParse({ ...preview, changed: ['step', 'step'] }).success)
+  assert(!schema.safeParse({ ...preview, removed: ['step'] }).success)
+  assert(!schema.safeParse({ ...preview, added: ['step'] }).success)
+  assert(!schema.safeParse({ ...preview, statuses: {} }).success)
+  assert(schema.safeParse({ ...preview, added: ['new-step'], removed: ['old-step'], statuses: { step: 'pending', 'old-step': 'pending' } }).success)
 })
 
 test('analytics schemas preserve unknown durations and reject incompatible data', () => {

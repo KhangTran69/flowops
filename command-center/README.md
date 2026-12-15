@@ -226,3 +226,9 @@ state, and focus an inline failure summary without clearing entered values.
 The synthetic browser journey checks backend validation rejection and a
 corrected retry. This is automated regression evidence, not a manual WCAG
 audit or production workforce release.
+
+Migration previews reject duplicate or contradictory step changes. Refreshing a
+request after migration preserves its focused success announcement; a changed
+pinned version invalidates an outstanding preview. Request-start and migration
+controls require a verified administrator or operator session; the backend
+continues to enforce the actual actor and tenant permissions.
