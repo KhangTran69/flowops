@@ -500,7 +500,16 @@ def test_missing_workflow_callback_is_visible_and_retryable_after_timeout(workfo
     listed = next(item for item in client.get("/workforce/automation/events").json()
                   if item["event_id"] == event_id)
     assert listed["callback_overdue"] is True
+    assert client.get("/metrics").status_code == 403
+    set_actor(Actor("monitor-admin", ("automation.admin",), source="bearer"))
+    metrics = client.get("/metrics")
+    assert metrics.status_code == 200
+    assert 'flowops_workforce_automation_attention{kind="callback_overdue"} 1\n' in metrics.text
+    assert 'flowops_workforce_automation_attention{kind="failed"} 0\n' in metrics.text
+    set_actor(Actor("it-demo", ("IT_ADMIN",), source="session"))
     assert client.post(f"/workforce/automation/events/{event_id}/retry").json()["delivery_status"] == "PENDING"
+    set_actor(Actor("monitor-admin", ("automation.admin",), source="bearer"))
+    assert 'flowops_workforce_automation_attention{kind="callback_overdue"} 0\n' in client.get("/metrics").text
 
 
 def test_outbox_retries_temporary_failure_and_retains_exhausted_failure(workforce_client, monkeypatch):

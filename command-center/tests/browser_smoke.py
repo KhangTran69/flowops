@@ -53,7 +53,15 @@ def _seed_workforce_failed_delivery(request_id):
 
     url = os.environ["FLOWOPS_DATABASE_URL"]
     assert url.startswith("sqlite:///")
+    from datetime import datetime, timezone
+
     with sqlite3.connect(url.removeprefix("sqlite:///"), timeout=10) as connection:
+        connection.execute(
+            "INSERT INTO workforce_audit_events (actor_subject, action, entity_type, entity_id, detail, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            ("synthetic-browser-fixture", "automation.error", "automation_event", "browser-error-event",
+             "Synthetic independent automation error", datetime.now(timezone.utc).isoformat()),
+        )
         result = connection.execute(
             "UPDATE workforce_automation_events SET delivery_status='FAILED', attempts=5, "
             "last_error='Synthetic delivery failure' WHERE request_id=? AND delivery_status='PENDING'",
@@ -393,8 +401,16 @@ def main():
             page.get_by_role('button', name='Close details', exact=True).press('Enter')
             expect(details).to_be_focused()
             expect(details).to_have_attribute('aria-expanded', 'false')
-            page.once('dialog', lambda dialog: dialog.accept())
-            row.get_by_role('button', name='Submit for approval').click()
+            submit = row.get_by_role('button', name='Submit for approval')
+            submit.focus()
+            submit.press('Enter')
+            confirmation = page.get_by_role('dialog', name='Submit for approval?')
+            expect(confirmation.get_by_role('button', name='Cancel')).to_be_focused()
+            page.keyboard.press('Escape')
+            expect(submit).to_be_focused()
+            expect(row.get_by_text('DRAFT', exact=True)).to_be_visible()
+            submit.click()
+            confirmation.get_by_role('button', name='Submit for approval').click()
             expect(row.get_by_text('PENDING_APPROVAL', exact=True)).to_be_visible(timeout=15000)
             page.get_by_role('button', name='Approvals', exact=True).click()
             row = page.locator('table:visible tbody tr').filter(has_text='Synthetic Workforce Employee')
@@ -410,19 +426,29 @@ def main():
             laptop.get_by_label('Completion notes').fill('Synthetic verification')
             laptop.get_by_role('button', name='Save task').click()
             expect(laptop.get_by_role('cell', name='DONE', exact=True)).to_be_visible(timeout=15000)
+            page.get_by_label('Filter task status').select_option('DONE')
+            page.get_by_role('button', name='Filter tasks').click()
+            expect(laptop).to_be_visible(timeout=15000)
+            expect(page.locator('table:visible tbody tr').filter(has_text='Simulate account provisioning')).not_to_be_visible()
+            page.get_by_role('button', name='Clear filters').click()
+            expect(page.locator('table:visible tbody tr').filter(has_text='Simulate account provisioning')).to_be_visible(timeout=15000)
             _seed_workforce_failed_delivery(request_id)
             page.get_by_role('button', name='Automation', exact=True).click()
             failed_event = page.locator('table:visible tbody tr').filter(has_text='Synthetic delivery failure')
             expect(failed_event).to_be_visible(timeout=15000)
             retry = failed_event.get_by_role('button', name='Retry simulated delivery', exact=True)
             expect(retry).to_be_visible()
-            page.once('dialog', lambda dialog: dialog.accept())
             retry.click()
+            page.get_by_role('dialog', name='Retry simulated delivery?').get_by_role(
+                'button', name='Retry simulated delivery').click()
             expect(failed_event).not_to_be_visible(timeout=15000)
+            expect(page.get_by_role('region', name='Recent automation errors').get_by_text(
+                'Synthetic independent automation error')).to_be_visible(timeout=15000)
             simulate = page.get_by_role('button', name='Simulate provisioning', exact=True)
             expect(simulate).to_be_visible(timeout=15000)
-            page.once('dialog', lambda dialog: dialog.accept())
             simulate.click()
+            page.get_by_role('dialog', name='Simulate provisioning?').get_by_role(
+                'button', name='Simulate provisioning').click()
             expect(page.locator('table:visible tbody tr').filter(has_text='SUCCEEDED')).to_be_visible(timeout=15000)
             page.get_by_role('button', name='IT tasks', exact=True).click()
             expect(page.locator('table:visible tbody tr').filter(has_text='Simulate account provisioning').get_by_text('DONE', exact=True)).to_be_visible(timeout=15000)

@@ -202,6 +202,8 @@ class _PollResponse:
     (_PollResponse([b'{"issues":[{"id":"42","id":"43"}]}']), "Duplicate JSON member"),
     (_PollResponse([b'{"issues":[],"issues":[]}']), "Duplicate JSON member"),
     (_PollResponse([b'{"issues":[{"value":NaN}]}']), "Non-finite JSON"),
+    (_PollResponse([b'{"issues":[{"value":1e999}]}']), "Non-finite JSON"),
+    (_PollResponse([b'{"issues":[{"value":-1e999}]}']), "Non-finite JSON"),
 ])
 def test_poll_response_is_bounded_and_closed(response, message):
     with pytest.raises(ValueError, match=message):
@@ -574,6 +576,7 @@ def test_servicenow_short_pages_preserve_checkpoint_and_replay_delayed_records(f
     '{"cursor":"next","watermark":"2026-12-12T12:00:00+00:00"}',
     '{"watermark":"2026-12-12T12:00:00+00:00","config_digest":"wrong"}',
     '{"window_end":"2026-12-12T12:00:00+00:00","window_end":null}',
+    '{"failures":1e999}',
 ])
 def test_corrupt_incremental_checkpoint_is_not_silently_replaced(fresh_db, monkeypatch, provider, raw):
     at = datetime(2026, 12, 12, 12, 15, tzinfo=timezone.utc)

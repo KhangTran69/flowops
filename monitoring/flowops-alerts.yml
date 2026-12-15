@@ -23,6 +23,20 @@ groups:
           severity: warning
         annotations:
           summary: "Failed workflow jobs require reconciliation"
+      - alert: FlowOpsFailedTriggerReceipt
+        expr: max(flowops_trigger_receipts{status="failed"}) > 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Failed trigger receipts require reconciliation"
+      - alert: FlowOpsWorkforceAutomationAttention
+        expr: max by (kind) (flowops_workforce_automation_attention) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Active workforce automation requires reconciliation"
       - alert: FlowOpsHighHttpErrorRate
         expr: |
           (sum(rate(flowops_http_requests_total{status=~"5.."}[5m]))

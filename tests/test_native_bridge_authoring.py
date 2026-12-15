@@ -32,6 +32,8 @@ def test_power_automate_definition_uses_shared_input_and_managed_http_action():
     branches = configuration["actions"]["Check_HTTP"]
     assert branches["actions"]["Invalid_receipt"]["inputs"]["statusCode"] == 503
     assert branches["actions"]["Validate_receipt"]["actions"]["Accepted"]["inputs"]["statusCode"] == 202
+    queued = branches["actions"]["Validate_receipt"]["expression"]["and"][1]["or"][0]["and"]
+    assert {"equals": ["@contains(body('Parse_receipt'), 'delivery_status')", False]} in queued
 
 
 @pytest.mark.parametrize(("body", "expected"), [
@@ -39,6 +41,8 @@ def test_power_automate_definition_uses_shared_input_and_managed_http_action():
     ({"event_id": "hire-1", "tenant_key": "other", "data": {}}, False),
     ({"event_id": "hire-1", "data": {"name": "Test Hire", "email": "test@example.test", "department": "IT", "role": "admin"}}, False),
     ({"event_id": True, "data": {"name": "Test Hire", "email": "test@example.test", "department": "IT"}}, False),
+    ({"event_id": "hire / 1", "data": {"name": "Test Hire", "email": "test@example.test", "department": "IT"}}, False),
+    ({"event_id": "hire.1:abc_2", "data": {"name": "Test Hire", "email": "test@example.test", "department": "IT"}}, True),
     ({"event_id": "hire-1", "data": {"name": " ", "email": "test@example.test", "department": "IT"}}, False),
     ({"event_id": "hire-1", "data": []}, False),
     (None, False),
@@ -58,6 +62,8 @@ def test_rewst_native_webhook_envelope_preserves_original_body(body, expected):
 
 @pytest.mark.parametrize(("result", "expected"), [
     ({"status_code": 200, "data": {"status": "queued", "delivery_id": 7}}, True),
+    ({"status_code": 200, "data": {"status": "queued", "delivery_id": 7, "delivery_status": "failed"}}, False),
+    ({"status_code": 200, "data": {"status": "queued", "delivery_id": 7, "delivery_status": None}}, False),
     ({"status_code": 200, "data": {"status": "replayed", "delivery_id": 7, "delivery_status": "succeeded"}}, True),
     ({"status_code": 200, "data": {"status": "replayed", "delivery_id": 7, "delivery_status": "failed"}}, False),
     ({"status_code": 200, "data": {"status": "replayed", "delivery_id": 7}}, False),

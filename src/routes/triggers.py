@@ -18,7 +18,7 @@ from pydantic import (
     StrictStr,
     field_validator,
 )
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from src import db, definitions, jobs, lease_clock, triggers, web
@@ -850,22 +850,34 @@ def trigger_metrics_lines(session) -> list[str]:
     """Prometheus lines for trigger deliveries, derived from the ledger."""
     from collections import Counter
 
-    deliveries = session.execute(select(db.TriggerDeliveryRecord)).scalars().all()
-    counts = Counter((row.trigger_key, row.status) for row in deliveries)
+    delivery = db.TriggerDeliveryRecord
+    counts = session.execute(
+        select(delivery.trigger_key, delivery.status, func.count()).group_by(delivery.trigger_key, delivery.status)
+    ).all()
+    by_status: Counter[str] = Counter()
     lines = [
         "# HELP flowops_trigger_deliveries_total Trigger deliveries by trigger and status",
         "# TYPE flowops_trigger_deliveries_total counter",
     ]
-    for (trigger_key, status), count in sorted(counts.items()):
+    for trigger_key, status, count in sorted(counts):
+        by_status[status] += count
         lines.append(
             f'flowops_trigger_deliveries_total{{trigger="{trigger_key}",status="{status}"}} {count}'
         )
-    triggers_active = session.execute(select(db.TriggerRecord)).scalars().all()
+    lines.extend([
+        "# HELP flowops_trigger_receipts Current trigger receipts by status",
+        "# TYPE flowops_trigger_receipts gauge",
+    ])
+    for status in ("received", "queued", "succeeded", "failed", "skipped"):
+        lines.append(f'flowops_trigger_receipts{{status="{status}"}} {by_status[status]}')
+    active_count = session.scalar(
+        select(func.count()).select_from(db.TriggerRecord).where(db.TriggerRecord.active.is_(True))
+    ) or 0
     lines.extend(
         [
             "# HELP flowops_triggers_active Active trigger definitions",
             "# TYPE flowops_triggers_active gauge",
-            f"flowops_triggers_active {sum(1 for t in triggers_active if t.active)}",
+            f"flowops_triggers_active {active_count}",
         ]
     )
     return lines

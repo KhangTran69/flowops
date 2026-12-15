@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { DataState } from '../components/DataState'
+import { Confirm } from '../components/Confirm'
 import { PageHeader, JsonView } from '../components/Basics'
 import { RecordTable, type Column } from '../components/RecordTable'
 import { usePoll } from '../hooks/usePoll'
@@ -62,10 +63,26 @@ async function change(path: string, body: unknown, reload: () => void, method: '
 }
 function Action({ label, path, body = {}, reload }: { label: string; path: string; body?: unknown; reload: () => void }) {
   const [busy, setBusy] = useState(false)
-  return <button className="btn" disabled={busy} onClick={async () => {
-    if (busy || !window.confirm(label + '?')) return
-    setBusy(true); try { await change(path, body, reload) } finally { setBusy(false) }
-  }}>{label}</button>
+  const [open, setOpen] = useState(false)
+  const [failed, setFailed] = useState(false)
+  const errorRef = useRef<HTMLParagraphElement>(null)
+  useEffect(() => { if (failed && !open) errorRef.current?.focus() }, [failed, open])
+  async function confirm() {
+    if (!open || busy) return
+    setBusy(true); setFailed(false)
+    try {
+      const result = await change(path, body, reload)
+      if (!result) { setFailed(true); reload() }
+    } catch {
+      setFailed(true); reload()
+    } finally {
+      setBusy(false); setOpen(false)
+    }
+  }
+  return <><button className="btn" disabled={busy} onClick={() => { setFailed(false); setOpen(true) }}>{label}</button>
+    <Confirm open={open} onOpenChange={setOpen} title={label + '?'} description="This changes the selected workforce record. Review its current state before repeating an uncertain action." confirmLabel={label} destructive={label === 'Cancel request'} busy={busy} onConfirm={confirm}/>
+    {failed && <p ref={errorRef} tabIndex={-1} role="alert" className="break-words text-sm">Action could not be confirmed. Review the refreshed record before retrying.</p>}
+  </>
 }
 function Overview() {
   const counts = usePoll<WorkforceDashboard>('/workforce/dashboard')
@@ -130,9 +147,19 @@ function TaskEditor({ task, reload }: { task: WorkforceTask; reload: () => void 
   </details>
 }
 function Tasks() {
-  return <List<WorkforceTask> path="/workforce/tasks" columns={[
+  const [filters, setFilters] = useState<{ status: string; assignee: string; overdue: boolean }>({ status: '', assignee: '', overdue: false })
+  return <><form className="card mb-4 flex flex-wrap items-end gap-3 p-4" aria-label="Filter workforce tasks" onSubmit={e => {
+    e.preventDefault()
+    const values = fields(e)
+    setFilters({ status: String(values.status), assignee: String(values.assignee).trim(), overdue: values.overdue === 'on' })
+  }} onReset={() => setFilters({ status: '', assignee: '', overdue: false })}>
+    <label>Filter task status<select className="input" name="status"><option value="">All statuses</option>{['TODO','IN_PROGRESS','BLOCKED','DONE'].map(s=><option key={s}>{s}</option>)}</select></label>
+    <label>Filter assignee<input className="input" name="assignee" maxLength={256}/></label>
+    <label className="flex items-center gap-2"><input type="checkbox" name="overdue"/>Overdue only</label>
+    <button className="btn" type="submit">Filter tasks</button><button className="btn" type="reset">Clear filters</button>
+  </form><List<WorkforceTask> key={JSON.stringify(filters)} path="/workforce/tasks" query={filters} columns={[
     {key:'id',header:'ID'},{key:'title',header:'Task'},{key:'request_id',header:'Request'},{key:'due_at',header:'Due',render:r=>fmtDate(r.due_at)},{key:'assignee_subject',header:'Assignee'},{key:'required',header:'Required',render:r=>r.required?'Yes':'No'},{key:'status',header:'Status'},{key:'completion_notes',header:'Notes'},
-  ]} actions={(r,reload)=>r.status!=='DONE' && <TaskEditor key={r.id+':'+r.status+':'+r.assignee_subject+':'+r.due_at+':'+r.completion_notes} task={r} reload={reload}/>}/>
+  ]} actions={(r,reload)=>r.status!=='DONE' && <TaskEditor key={r.id+':'+r.status+':'+r.assignee_subject+':'+r.due_at+':'+r.completion_notes} task={r} reload={reload}/>}/></>
 }
 function AssetHistory({ id, close }: {id:number;close:()=>void}) {
   const history = usePoll<WorkforceAssignment[]>(`/workforce/assets/${id}/history`)
@@ -149,6 +176,17 @@ function Assets() {
     actions={(r,reload)=><div className="space-y-2"><button className="btn" aria-expanded={selected===r.id} aria-controls={selected===r.id?'workforce-asset-history':undefined} onClick={e=>{opener.current=e.currentTarget;setSelected(r.id)}}>History #{r.id}</button>{r.status==='AVAILABLE' && <Form title="Assign asset" button="Assign" onSubmit={v=>change(`/workforce/assets/${r.id}/assign`,{employee_id:Number(v.employee_id)},reload)}><Field name="employee_id" label="Employee ID" type="number"/></Form>}{r.status==='ASSIGNED' && <Form title="Return asset" button="Return asset" onSubmit={v=>change(`/workforce/assets/${r.id}/return`,{notes:String(v.notes).trim()||null},reload)}><Field name="notes" label="Return notes" required={false} maxLength={1000}/></Form>}{r.status!=='ASSIGNED' && <details><summary>Change inventory status</summary><Form title="Inventory status" button="Save asset status" onSubmit={v=>change(`/workforce/assets/${r.id}/status`,v,reload,'PATCH')}><label>Inventory status<select name="status" className="input" defaultValue={r.status}>{['AVAILABLE','MAINTENANCE','RETIRED'].map(s=><option key={s}>{s}</option>)}</select></label><label>Condition<select name="condition" className="input" defaultValue={r.condition}>{['GOOD','FAIR','POOR','DAMAGED'].map(s=><option key={s}>{s}</option>)}</select></label></Form></details>}</div>}/>
   </>
 }
+function RecentAutomationErrors() {
+  const records = usePoll<WorkforceAudit[]>('/workforce/audit', { limit: 100, offset: 0 })
+  const errors = (records.data ?? []).filter(row => row.action === 'automation.error' && row.entity_type === 'automation_event')
+  return <section aria-label="Recent automation errors">
+    <h2 className="text-lg font-semibold mt-6 mb-3">Recent automation errors</h2>
+    <p className="muted mb-3">Errors from the latest 100 audit entries. Older entries remain available in Audit.</p>
+    <DataState loading={records.loading} error={records.error} status={records.status} onRetry={records.reload}>
+      <RecordTable rows={errors} empty="No automation errors in the recent audit entries." columns={[{key:'entity_id',header:'Event'},{key:'created_at',header:'Time',render:r=>fmtDate(r.created_at)},{key:'detail',header:'Error'}]}/>
+    </DataState>
+  </section>
+}
 function Automation() {
   return <><h2 className="text-lg font-semibold mb-3">Automation events</h2><p className="muted mb-3">Delivery and callback completion are separate states. This local console only permits simulated provisioning and simulated delivery recovery.</p>
     <List<WorkforceEvent> path="/workforce/automation/events" rowKey={r=>r.event_id} columns={[{key:'event_id',header:'Event'},{key:'request_id',header:'Request'},{key:'delivery_status',header:'Delivery'},{key:'workflow_status',header:'Workflow'},{key:'attempts',header:'Attempts'},{key:'next_attempt_at',header:'Next attempt',render:r=>fmtDate(r.next_attempt_at)},{key:'delivered_at',header:'Delivered',render:r=>fmtDate(r.delivered_at)},{key:'callback_overdue',header:'Callback overdue',render:r=>r.callback_overdue?'Yes':'No'},{key:'last_error',header:'Last error'}]} actions={(r,reload)=><div className="flex flex-wrap gap-2">
@@ -156,6 +194,7 @@ function Automation() {
       {(r.delivery_status==='FAILED' || r.workflow_status==='FAILED' || r.callback_overdue) && <Action label="Retry simulated delivery" path={`/workforce/automation/events/${r.event_id}/retry-simulated`} reload={reload}/>}
     </div>}/>
     <h2 className="text-lg font-semibold mt-6 mb-3">Reminder history</h2><List<WorkforceReminder> path="/workforce/automation/reminders" rowKey={r=>r.event_id} columns={[{key:'event_id',header:'Event'},{key:'task_id',header:'Task'},{key:'outcome',header:'Outcome'},{key:'created_at',header:'Created',render:r=>fmtDate(r.created_at)},{key:'detail',header:'Detail'}]}/>
+    <RecentAutomationErrors/>
   </>
 }
 function Audit() {

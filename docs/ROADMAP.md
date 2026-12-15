@@ -45,6 +45,27 @@ work lands. It is the source of truth for *what is next*; the
   proposed synthetic safeguards, not protected staging acceptance or evidence
   of durable external alert delivery. No release gate is lifted.
 
+The follow-up candidate adds workforce task filtering, recent automation-error
+visibility and accessible action confirmation, plus rejection of exponent-overflow
+JSON in provider pages and incremental checkpoints. Its browser and offline
+regressions require CI; this does not release workforce browser access.
+
+
+- Corrected [PR #164](https://github.com/KhangTran69/flowops/pull/164), revision
+  `70117c3491521279a64dce80b29362b1a3665d77`, passed all 14 jobs in
+  [CI 49481553873](https://github.com/KhangTran69/flowops/actions/runs/49481553873):
+  1,024 passed, 96 skipped, 88.22% application coverage. This confirms the
+  additive migration OpenAPI correction, not combined acceptance. At the
+  evidence check, #168 run 49483015867 at b68d9db was still queued.
+- Follow-up #170 adds local workforce error visibility, task filters and
+  keyboard confirmation; strict finite JSON and consistent receipt checks
+  across bridge authoring artifacts; a lost-acknowledgment replay regression;
+  same-session release migration locking and target verification; and
+  fixed-label receipt/callback monitoring with recovery tests. These changes
+  require terminal CI and independent review. Real workspace export, protected
+  Entra, manual WCAG, representative staging, durable external alert receipt,
+  and public deployment are not established by these changes.
+
 ## Verified integration evidence — 2026-12-14
 
 - [PR #155, CI 49093163225](https://github.com/KhangTran69/flowops/actions/runs/49093163225) at `93c14c4`, [#156, CI 49093341333](https://github.com/KhangTran69/flowops/actions/runs/49093341333) at `92643f8`, and [#157, CI 49093439571](https://github.com/KhangTran69/flowops/actions/runs/49093439571) at `c559fb7` each passed all 14 jobs. The last coverage job recorded 999 passed, 94 skipped, 88.18% application coverage. These establish offline regression and isolated browser evidence, not protected staging or manual WCAG acceptance.

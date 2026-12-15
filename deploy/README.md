@@ -161,3 +161,12 @@ flags at `0` (or unset), and both command-center development preview flags at
 `false` (or unset). An accidental local-only setting must abort a protected
 release before the database schema changes. These checks do not grant
 production workforce access or authorize a deployment.
+
+The protected release child now owns the PostgreSQL advisory lock and runs
+Alembic on that same connection; the parent retains the ten-minute hard
+subprocess deadline. The child revalidates release configuration and verifies
+the database reached the packaged Alembic head before releasing ownership.
+A disconnected database session cannot leave a separate migration connection
+running under a lost lock. The disposable regression suite checks contention
+and release on a simulated migration interruption. Real protected release
+acceptance remains separate.

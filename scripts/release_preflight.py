@@ -1,8 +1,13 @@
 """Fail closed before a protected Fly release changes the database schema."""
 import os
 import subprocess
+import sys
 from urllib.parse import urlsplit
 
+from alembic import command
+from alembic.config import Config
+from alembic.migration import MigrationContext
+from alembic.script import ScriptDirectory
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError
@@ -70,6 +75,16 @@ RELEASE_LOCK_ID = 7061408101
 
 
 def migrate_once(database_url: str) -> None:
+    # Retain the hard wall-clock timeout. The child owns both the database
+    # lock and the migration connection, so a lost session cannot leave an
+    # independent migration process executing without ownership.
+    subprocess.run(
+        [sys.executable, "-m", "scripts.release_preflight", "--locked-migrate"],
+        env={**os.environ, "FLOWOPS_DATABASE_URL": database_url}, check=True, timeout=600,
+    )
+
+
+def _migrate_locked(database_url: str) -> None:
     engine = create_engine(database_url, connect_args={"connect_timeout": 10})
     try:
         with engine.connect() as connection:
@@ -79,18 +94,39 @@ def migrate_once(database_url: str) -> None:
             if not acquired:
                 raise RuntimeError("Another FlowOps release owns the database migration lock.")
             try:
-                subprocess.run(["alembic", "upgrade", "head"], check=True, timeout=600)
+                connection.commit()  # session advisory lock survives transaction boundaries
+                config = Config("alembic.ini")
+                config.attributes["connection"] = connection
+                command.upgrade(config, "head")
+                expected = set(ScriptDirectory.from_config(config).get_heads())
+                actual = set(MigrationContext.configure(connection).get_current_heads())
+                if actual != expected:
+                    raise RuntimeError("Database migration did not reach the expected revision.")
+                connection.commit()
             finally:
-                connection.execute(text("SELECT pg_advisory_unlock(:key)"), {"key": RELEASE_LOCK_ID})
+                if not connection.invalidated:
+                    connection.rollback()
+                    released = connection.execute(
+                        text("SELECT pg_advisory_unlock(:key)"), {"key": RELEASE_LOCK_ID}
+                    ).scalar_one()
+                    connection.commit()
+                    if not released:
+                        raise RuntimeError("FlowOps release no longer owns the database migration lock.")
     finally:
         engine.dispose()
 
 
-def main() -> None:
+def main(*, locked: bool = False) -> None:
     environ = dict(os.environ)
     validate_release(environ)
-    migrate_once(environ["FLOWOPS_DATABASE_URL"])
+    if locked:
+        _migrate_locked(environ["FLOWOPS_DATABASE_URL"])
+    else:
+        migrate_once(environ["FLOWOPS_DATABASE_URL"])
 
 
 if __name__ == "__main__":
-    main()
+    args = sys.argv[1:]
+    if args not in ([], ["--locked-migrate"]):
+        raise SystemExit("Unexpected release preflight arguments.")
+    main(locked=bool(args))

@@ -207,9 +207,19 @@
                   {
                     "or": [
                       {
-                        "equals": [
-                          "@body('Parse_receipt')?['status']",
-                          "queued"
+                        "and": [
+                          {
+                            "equals": [
+                              "@body('Parse_receipt')?['status']",
+                              "queued"
+                            ]
+                          },
+                          {
+                            "equals": [
+                              "@contains(body('Parse_receipt'), 'delivery_status')",
+                              false
+                            ]
+                          }
                         ]
                       },
                       {

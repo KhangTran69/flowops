@@ -43,6 +43,7 @@ Reliability invariants carried over from earlier milestones:
 import hashlib
 import ipaddress
 import json
+import math
 import os
 import re
 import socket
@@ -85,7 +86,13 @@ def _strict_poll_json(raw: str | bytes | bytearray) -> Any:
     def reject_constant(_value):
         raise ValueError("Non-finite JSON constant in connector data.")
 
-    return json.loads(raw, object_pairs_hook=unique_object, parse_constant=reject_constant)
+    def finite_float(value):
+        parsed = float(value)
+        if not math.isfinite(parsed):
+            raise ValueError("Non-finite JSON number in connector data.")
+        return parsed
+
+    return json.loads(raw, object_pairs_hook=unique_object, parse_constant=reject_constant, parse_float=finite_float)
 
 
 def _read_poll_page(response: requests.Response, field: str) -> tuple[list[dict[str, Any]], dict[str, Any]]:

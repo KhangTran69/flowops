@@ -3,6 +3,7 @@
 import hashlib
 import hmac
 import json
+import math
 import os
 import re
 import sys
@@ -24,7 +25,7 @@ class BridgeError(ValueError):
 
 
 def strict_json_loads(raw: bytes | bytearray) -> Any:
-    """Reject ambiguous object members rather than silently taking the last value."""
+    """Reject ambiguous object members and non-finite JSON numbers."""
     def unique_object(pairs):
         result = {}
         for key, value in pairs:
@@ -33,7 +34,16 @@ def strict_json_loads(raw: bytes | bytearray) -> Any:
             result[key] = value
         return result
 
-    return json.loads(raw, object_pairs_hook=unique_object)
+    def reject_constant(_value):
+        raise ValueError("Non-finite JSON constant.")
+
+    def finite_float(value):
+        parsed = float(value)
+        if not math.isfinite(parsed):
+            raise ValueError("Non-finite JSON number.")
+        return parsed
+
+    return json.loads(raw, object_pairs_hook=unique_object, parse_constant=reject_constant, parse_float=finite_float)
 
 
 def encode_event(value: Any) -> bytes:
@@ -95,7 +105,7 @@ def parse_receipt(status_code: int, payload: Any) -> dict[str, Any]:
     if not isinstance(payload, dict) or type(payload.get("delivery_id")) is not int or payload["delivery_id"] < 1:
         raise BridgeError("Invalid receipt; reconcile before retry.", retryable=True)
     status = payload.get("status")
-    if status == "queued":
+    if status == "queued" and "delivery_status" not in payload:
         return {"status": status, "delivery_id": payload["delivery_id"]}
     delivery_status = payload.get("delivery_status")
     if status == "replayed" and isinstance(delivery_status, str):

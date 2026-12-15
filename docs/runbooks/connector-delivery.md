@@ -187,3 +187,8 @@ evidence, review possible replay effects and use the existing explicit full-scan
 restart only when authorized. Previously ingested revision fingerprints remain.
 Provider pages with duplicate JSON members or non-finite constants also fail
 before ingestion; a valid frozen checkpoint is retained for retry.
+
+Provider and incremental checkpoint JSON also rejects numeric exponent
+overflow (for example, a syntactically valid number that decodes to infinity),
+including inside nested payloads. The original damaged checkpoint is retained
+for explicit recovery; no provider page is ingested from that input.

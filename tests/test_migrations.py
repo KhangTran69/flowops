@@ -111,3 +111,20 @@ def test_workforce_tenant_migration_reports_unique_index_conflicts(tmp_path):
         assert version == "0011_workforce"
     finally:
         engine.dispose()
+
+
+def test_alembic_uses_supplied_connection_instead_of_config_url(tmp_path):
+    actual = tmp_path / "actual.db"
+    unused = tmp_path / "unused.db"
+    config = Config("alembic.ini")
+    config.set_main_option("sqlalchemy.url", f"sqlite:///{unused}")
+    engine = create_engine(f"sqlite:///{actual}")
+    try:
+        with engine.connect() as connection:
+            config.attributes["connection"] = connection
+            command.upgrade(config, "head")
+            assert "alembic_version" in inspect(connection).get_table_names()
+            assert "workflow_jobs" in inspect(connection).get_table_names()
+        assert actual.exists() and not unused.exists()
+    finally:
+        engine.dispose()

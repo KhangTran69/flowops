@@ -107,3 +107,12 @@ The HTTP adapter and command-line runner reject duplicate JSON object members
 sending the event. A malformed upstream receipt, including duplicate fields
 or a non-string replay status, is an uncertain result requiring reconciliation;
 it must never be interpreted as a successful delivery or silently retried.
+
+A new receipt contains only queued status and its positive delivery ID; a
+replay contains its actual delivery status. The runner rejects non-finite
+JSON and contradictory queued receipts as uncertain. The offline acceptance
+journey also simulates a lost acknowledgment after FlowOps has committed the
+receipt, then reconciles by replaying the identical event ID before running
+the workflow. It must create exactly one durable job and request. Rewst's
+native authoring preflight also rejects event IDs outside the shared ASCII
+identity alphabet. Native execution still requires workspace acceptance.
