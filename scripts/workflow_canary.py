@@ -61,11 +61,17 @@ def wait_for_completion(call, request_id, *, clock=time.monotonic, wait=time.sle
 def verify_completion(call, run, request_id, run_id, key):
     if run.get("id") != run_id or run.get("request_id") != request_id or run.get("definition_key") != key:
         raise CanaryError("Synthetic workflow identity did not match its request.")
+    request = call("GET", f"/onboarding-requests/{request_id}")
+    if request.get("id") != request_id or request.get("definition_key") != key or request.get("definition_version") != 1:
+        raise CanaryError("Synthetic request did not retain its pinned definition version.")
     checklist = run.get("checklist", [])
     if len(checklist) != 2 or {item["step_key"] for item in checklist} != {"canary-root", "canary-dependent"}:
         raise CanaryError("Synthetic checklist differs from its pinned definition.")
     if any(item["status"] != "completed" or item["requires_approval"] or item["action"] != "none" for item in checklist):
         raise CanaryError("Synthetic checklist did not reach its expected terminal state.")
+    items_by_key = {item["step_key"]: item for item in checklist}
+    if any(items_by_key[step["key"]].get("depends_on") != step["depends_on"] for step in STEPS):
+        raise CanaryError("Synthetic checklist dependencies differ from its pinned definition.")
     item_ids = {item["id"] for item in checklist}
     steps = run.get("steps", [])
     if len(steps) != 2 or {step["checklist_item_id"] for step in steps} != item_ids:
@@ -84,9 +90,19 @@ def verify_completion(call, run, request_id, run_id, key):
                 or payload.get("run_id") != run_id or payload.get("item_id") != step["checklist_item_id"]
                 or payload.get("step_run_id") != step["id"]):
             raise CanaryError("Synthetic durable job reconciliation failed.")
-    events = [event["event_type"] for event in run.get("events", [])]
-    if events.count("workflow.step.succeeded") != 2 or events.count("workflow.run.completed") != 1:
+    events = run.get("events", [])
+    successes = [event for event in events if event["event_type"] == "workflow.step.succeeded"]
+    completions = [event for event in events if event["event_type"] == "workflow.run.completed"]
+    if len(successes) != 2 or len(completions) != 1:
         raise CanaryError("Synthetic completion events are missing or duplicated.")
+    attempts_by_item = {step["checklist_item_id"]: step["id"] for step in steps}
+    success_by_attempt = {event.get("step_run_id"): event for event in successes}
+    if set(success_by_attempt) != set(attempts_by_item.values()):
+        raise CanaryError("Synthetic completion events do not match the step attempts.")
+    root = success_by_attempt[attempts_by_item[items_by_key["canary-root"]["id"]]]
+    dependent = success_by_attempt[attempts_by_item[items_by_key["canary-dependent"]["id"]]]
+    if not root["id"] < dependent["id"] < completions[0]["id"]:
+        raise CanaryError("Synthetic completion events violate dependency order.")
     return sorted(job_ids)
 
 
