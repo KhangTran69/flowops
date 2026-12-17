@@ -216,7 +216,7 @@ jobs:
 
       - name: Benchmark disposable PostgreSQL workload
         env:
-          FLOWOPS_DATABASE_URL: postgresql+psycopg://flowops:flowops@127.0.0.1:5432/flowops
+          FLOWOPS_DATABASE_URL: postgresql+psycopg://flowops:flowops@127.0.0.1:5432/flowops_benchmark
           FLOWOPS_DISPOSABLE_BENCHMARK: '1'
           FLOWOPS_BENCHMARK_REPORT: benchmark-console.json
           FLOWOPS_AUTH_REQUIRED: 'false'
@@ -226,6 +226,9 @@ jobs:
           FLOWOPS_AI_ADAPTER: simulated
           FLOWOPS_AUTOMATION_ADAPTER: simulated
         run: |
+          # Reliability fixtures rebuild ORM tables and do not own Alembic's version table.
+          # Always benchmark a separate clean database migrated through the complete chain.
+          python -c "import psycopg; connection = psycopg.connect('postgresql://flowops:flowops@127.0.0.1:5432/flowops', autocommit=True); connection.execute('CREATE DATABASE flowops_benchmark'); connection.close()"
           alembic upgrade head
           python -m scripts.benchmark_queue
           python -m scripts.benchmark_queue_arrivals

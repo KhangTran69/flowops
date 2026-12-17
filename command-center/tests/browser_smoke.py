@@ -467,8 +467,13 @@ def main():
             page.get_by_role('dialog', name='Retry simulated delivery?').get_by_role(
                 'button', name='Retry simulated delivery').click()
             expect(failed_event).not_to_be_visible(timeout=15000)
-            expect(page.get_by_role('region', name='Recent automation errors').get_by_text(
-                'Synthetic independent automation error')).to_be_visible(timeout=15000)
+            error_region = page.get_by_role('region', name='Recent automation errors')
+            error_message = error_region.get_by_text('Synthetic independent automation error', exact=True)
+            visible_error = error_message.and_(page.locator(':visible'))
+            expect(visible_error).to_be_visible(timeout=15000)
+            page.set_viewport_size({'width':390,'height':844})
+            expect(visible_error).to_be_visible(timeout=15000)
+            page.set_viewport_size({'width':1280,'height':900})
             simulate = page.get_by_role('button', name='Simulate provisioning', exact=True)
             expect(simulate).to_be_visible(timeout=15000)
             simulate.click()

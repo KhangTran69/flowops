@@ -13,6 +13,14 @@ work lands. It is the source of truth for *what is next*; the
 
 ---
 
+## Combined candidate reconciliation — 2026-12-17
+
+- `main` now contains merged #163 at `9619e13c46e45bfb947026bf49fbafc4f33b4a95`; its tree is identical to the previously validated #163 revision. The integration preserves the complete #172 ancestry.
+- [PR #172 CI 49488218988](https://github.com/KhangTran69/flowops/actions/runs/49488218988) at `e033651127bd96754b74afab463bdef45378c7f3`: 12/14 jobs passed; 1,127 regression tests passed, 117 skipped, 88.44% application coverage. PostgreSQL reliability tests separately passed 147 with one skipped. The browser and disposable PostgreSQL benchmark steps failed.
+- The responsive browser assertion now checks the visible record at desktop and mobile widths. PostgreSQL benchmark data is created in a dedicated database and migrated from empty, separate from ORM-resetting test fixtures. These corrections preserve the workload, coverage floor, browser journeys and migration checks. Candidate CI remains required.
+- Dependabot #173 CI 49661064859 failed dependency installation on Python 3.10 after discarding universal lock markers (including the coverage fallback). The integration carries its four intended version updates while preserving the existing Python 3.10 and cross-platform pins. Full dependency installation and validation remain required.
+- No independent review or external acceptance is established by these historical results. Manual accessibility, protected Entra, representative staging, live connectors and native bridges, independent external alert custody and the public demo remain gated.
+
 ## Verified main baseline — 2026-12-15
 
 - Integration [PR #162](https://github.com/KhangTran69/flowops/pull/162) at
