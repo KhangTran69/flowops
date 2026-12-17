@@ -21,6 +21,8 @@ work lands. It is the source of truth for *what is next*; the
 - Dependabot #173 CI 49661064859 failed dependency installation on Python 3.10 after discarding universal lock markers (including the coverage fallback). The integration carries its four intended version updates while preserving the existing Python 3.10 and cross-platform pins. Full dependency installation and validation remain required.
 - No independent review or external acceptance is established by these historical results. Manual accessibility, protected Entra, representative staging, live connectors and native bridges, independent external alert custody and the public demo remain gated.
 
+The first corrected integration [#174, CI 50009651740](https://github.com/KhangTran69/flowops/actions/runs/50009651740) at `00a08f6266dad67796b886534fbb50078f3df38a` passed 13/14 jobs, including all four Python versions, 1,127 passed (117 skipped), 88.44% application coverage, PostgreSQL reliability and disposable benchmarks, and isolated/protected synthetic browser journeys. The new sole failure was npm audit on transitive semver 6.3.1 (GHSA-rfgr-cjwv-66j6). The lock is advanced to the patched 6.3.2 within both existing Babel dependency ranges, leaving the moderate advisory gate in place. Exact-revision CI must confirm the update.
+
 ## Verified main baseline — 2026-12-15
 
 - Integration [PR #162](https://github.com/KhangTran69/flowops/pull/162) at
