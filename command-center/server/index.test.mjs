@@ -53,6 +53,12 @@ test('production proxy verifies identity and forwards only authenticated credent
     }
     const session = await fetch(url + '/api/session', { headers: { Authorization: 'Bearer operator', 'X-User-Email': 'forged' } })
     assert.deepEqual(await session.json(), { role: 'operator', configured: true, email: 'verified-user' })
+    assert.equal((await invoke('POST', '/onboarding-requests/7/definition', { 'X-User-Role': 'admin' })).status, 401)
+    assert.equal((await invoke('POST', '/onboarding-requests/not-an-id/definition', { Authorization: 'Bearer operator' })).status, 400)
+    const migration = await invoke('POST', '/onboarding-requests/7/definition', { Cookie: 'flowops_ui_session=verified' })
+    assert.equal((await migration.json()).ok, true)
+    assert.equal(calls.at(-1).path, '/onboarding-requests/7/definition')
+    assert.equal(calls.at(-1).headers['x-csrf-token'], 'verified-csrf')
     const created = await invoke('POST', '/tickets', { Authorization: 'Bearer operator', 'Idempotency-Key': 'stable-123', 'X-Actor-Email': 'forged' })
     assert.equal((await created.json()).ok, true)
     let upstream = calls.at(-1)

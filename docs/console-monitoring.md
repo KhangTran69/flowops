@@ -252,3 +252,12 @@ or bypassed. Shared traffic or stricter gateway quotas may still cause failure.
 - The next integration incorporates #159 (pre-migration rejection of local console rehearsals), #160 (admission-budget pacing of the protected staging benchmark), and #161 (real Jira/ServiceNow adapter regression with competing PostgreSQL pollers and durable notification deduplication). Their exact combined revision still requires CI. These changes do not enable a production browser preview, change server rate limits or establish live provider acceptance.
 
 The remaining external release gates and human approval requirements are unchanged. The coverage floor remains 87%; no deployment or merge is authorized by this evidence.
+
+## Verified merged baseline — 2026-12-15
+
+Merged main `fe2e4e9` passed all 14 CI jobs in
+[run 49258639650](https://github.com/KhangTran69/flowops/actions/runs/49258639650)
+with 1017 passed, 96 skipped and 88.22% application coverage.
+The integrated provider replay and protected-release safeguards are included.
+This is offline/isolated validation; the protected Entra, manual WCAG,
+representative staging and native/live provider acceptance requirements remain open.

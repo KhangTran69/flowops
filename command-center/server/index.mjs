@@ -36,6 +36,7 @@ const OPERATOR_POST = [
   rr('/tickets'), rr('/tickets/manual'), rr(`/tickets/${SEG}/ai-triage`),
   rr(`/tickets/${SEG}/ai-recommendations/apply`),
   rr('/onboarding-requests'), rr(`/onboarding-requests/${SEG}/run`),
+  rr('/onboarding-requests/[0-9]+/definition'),
   rr(`/workflow-runs/${SEG}/(pause|resume|cancel)`),
   rr(`/workflow-jobs/${SEG}/retry`),
   rr('/notifications/retry'),
