@@ -13,6 +13,16 @@ work lands. It is the source of truth for *what is next*; the
 
 ---
 
+## Verified main baseline — 2026-12-15
+
+- Integration [PR #162](https://github.com/KhangTran69/flowops/pull/162) at
+  `90546a4` passed all 14 CI jobs in
+  [run 49224232224](https://github.com/KhangTran69/flowops/actions/runs/49224232224).
+  The merged `main` revision `fe2e4e9` independently passed all 14 jobs in
+  [run 49258639650](https://github.com/KhangTran69/flowops/actions/runs/49258639650):
+  1017 passed, 96 skipped, 88.22% application coverage (87% floor).
+  Protected environment acceptance and external release gates remain open.
+
 ## Verified integration evidence — 2026-12-14
 
 - [PR #155, CI 49093163225](https://github.com/KhangTran69/flowops/actions/runs/49093163225) at `93c14c4`, [#156, CI 49093341333](https://github.com/KhangTran69/flowops/actions/runs/49093341333) at `92643f8`, and [#157, CI 49093439571](https://github.com/KhangTran69/flowops/actions/runs/49093439571) at `c559fb7` each passed all 14 jobs. The last coverage job recorded 999 passed, 94 skipped, 88.18% application coverage. These establish offline regression and isolated browser evidence, not protected staging or manual WCAG acceptance.
@@ -155,8 +165,10 @@ Found already implemented during execution: the ledger consults
 - [x] Stale "flat template on purpose" caveat removed from
       `docs/architecture.md` and the `src/onboarding.py` comment; flat
       templates remain the defaults for backward compatibility.
-- [ ] Optional deepening: ledger replay after a runtime definition migration,
-      and PostgreSQL variants of the two new tests.
+- [x] Optional deepening: ledger replay after a runtime definition migration,
+      and PostgreSQL variants of the two new tests. Verified on merged
+      main at `fe2e4e9` by the PostgreSQL reliability job in
+      [CI 49258639650](https://github.com/KhangTran69/flowops/actions/runs/49258639650).
 
 ### 1c. One operator console (closes gap 2, sets up Phase 2)
 
