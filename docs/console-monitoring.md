@@ -252,3 +252,64 @@ or bypassed. Shared traffic or stricter gateway quotas may still cause failure.
 - The next integration incorporates #159 (pre-migration rejection of local console rehearsals), #160 (admission-budget pacing of the protected staging benchmark), and #161 (real Jira/ServiceNow adapter regression with competing PostgreSQL pollers and durable notification deduplication). Their exact combined revision still requires CI. These changes do not enable a production browser preview, change server rate limits or establish live provider acceptance.
 
 The remaining external release gates and human approval requirements are unchanged. The coverage floor remains 87%; no deployment or merge is authorized by this evidence.
+
+## Verified merged baseline — 2026-12-15
+
+Merged main `fe2e4e9` passed all 14 CI jobs in
+[run 49258639650](https://github.com/KhangTran69/flowops/actions/runs/49258639650)
+with 1017 passed, 96 skipped and 88.22% application coverage.
+The integrated provider replay and protected-release safeguards are included.
+This is offline/isolated validation; the protected Entra, manual WCAG,
+representative staging and native/live provider acceptance requirements remain open.
+
+## Verified migration preview and candidate integration — 2026-12-15
+
+- [PR #163](https://github.com/KhangTran69/flowops/pull/163), exact revision
+  `12dff35b6f1af26c132f7729a01931ca01b1f3b9`, passed 14/14 CI jobs in
+  [run 49480681226](https://github.com/KhangTran69/flowops/actions/runs/49480681226):
+  1,024 passed, 96 skipped, 88.22% application coverage (87% minimum).
+- The combined review candidate incorporates #164 React migration controls,
+  #165 native authoring preflight, #167 checkpoint integrity, and #166 canary
+  reconciliation. Earlier #164 runs failed on the missing additive OpenAPI
+  migration precondition; the corrected snapshot includes it. The combined
+  candidate still requires its own terminal CI evidence. Concurrent #169 adds
+  a protected synthetic signed-session migration journey with missing-CSRF and
+  cross-tenant denial. The combined branch also preserves focus on migration
+  success, invalidates stale previews and rejects contradictory step changes.
+  This is not real Entra or manual accessibility acceptance.
+- Candidate recovery improvements compare every public table and sequence
+  metadata before migration replay, and add monitoring rules and regression
+  fixtures for a partial scrape outage and failed workflow jobs. These are
+  proposed synthetic safeguards, not protected staging acceptance or evidence
+  of durable external alert delivery. No release gate is lifted.
+
+
+- Corrected [PR #164](https://github.com/KhangTran69/flowops/pull/164), revision
+  `70117c3491521279a64dce80b29362b1a3665d77`, passed all 14 jobs in
+  [CI 49481553873](https://github.com/KhangTran69/flowops/actions/runs/49481553873):
+  1,024 passed, 96 skipped, 88.22% application coverage. This confirms the
+  additive migration OpenAPI correction, not combined acceptance. At the
+  evidence check, #168 run 49483015867 at b68d9db was still queued.
+- Follow-up #170 adds local workforce error visibility, task filters and
+  keyboard confirmation; strict finite JSON and consistent receipt checks
+  across bridge authoring artifacts; a lost-acknowledgment replay regression;
+  same-session release migration locking and target verification; and
+  fixed-label receipt/callback monitoring with recovery tests. These changes
+  require terminal CI and independent review. Real workspace export, protected
+  Entra, manual WCAG, representative staging, durable external alert receipt,
+  and public deployment are not established by these changes.
+
+Current trigger receipt gauges use database aggregation rather than loading
+all receipt rows. Workforce attention metrics use the database clock and
+active request ownership; the existing global-admin metrics boundary is
+unchanged. Prometheus uses max across replicas for shared state, warns on
+persistent failed receipts or active workforce failures/overdue callbacks,
+and clears alerts after the state is reconciled. These rules do not deliver
+alerts to an external durable receiver or authorize production monitoring.
+
+The opt-in [durable alert relay](runbooks/durable-alerts.md) persists custody
+before acknowledging Alertmanager and requires an exact receiver receipt before
+marking delivery complete. The `FlowOpsAlertRelayAttention` rule must route to
+an independent on-call channel, never the relay it monitors. The standard demo
+still does not configure external delivery. CI tests are proposed evidence;
+protected remote acceptance and human escalation remain open.

@@ -84,6 +84,7 @@ def test_validated_release_runs_single_migration(monkeypatch, release_env):
     calls = []
     monkeypatch.setenv("FLOWOPS_DATABASE_URL", release_env["FLOWOPS_DATABASE_URL"])
     monkeypatch.setattr(release_preflight, "validate_release", lambda _: None)
+    monkeypatch.setattr(release_preflight.build_info, "read_revision", lambda: "a" * 40)
     monkeypatch.setattr(release_preflight, "migrate_once", calls.append)
     release_preflight.main()
     assert calls == [release_env["FLOWOPS_DATABASE_URL"]]
@@ -97,17 +98,47 @@ def test_release_lock_prevents_concurrent_migration(monkeypatch, acquired):
     connection = engine.connect.return_value.__enter__.return_value
     connection.execute.return_value.scalar_one.return_value = acquired
     monkeypatch.setattr(release_preflight, "create_engine", lambda *args, **kwargs: engine)
-    run = MagicMock()
-    monkeypatch.setattr(release_preflight.subprocess, "run", run)
+    connection.invalidated = False
+    upgrade = MagicMock()
+    monkeypatch.setattr(release_preflight.command, "upgrade", upgrade)
+    monkeypatch.setattr(release_preflight.ScriptDirectory, "from_config", lambda _: MagicMock(get_heads=lambda: ["head"]))
+    monkeypatch.setattr(release_preflight.MigrationContext, "configure", lambda _: MagicMock(get_current_heads=lambda: ("head",)))
     if acquired:
-        release_preflight.migrate_once("unused")
-        run.assert_called_once_with(["alembic", "upgrade", "head"], check=True, timeout=600)
+        release_preflight._migrate_locked("unused")
+        upgrade.assert_called_once()
+        config, target = upgrade.call_args.args
+        assert target == "head" and config.attributes["connection"] is connection
         assert "pg_advisory_unlock" in str(connection.execute.call_args.args[0])
     else:
         with pytest.raises(RuntimeError, match="migration lock"):
-            release_preflight.migrate_once("unused")
-        run.assert_not_called()
+            release_preflight._migrate_locked("unused")
+        upgrade.assert_not_called()
     engine.dispose.assert_called_once()
+
+
+def test_release_child_preserves_wall_clock_deadline_and_database_target(monkeypatch):
+    from unittest.mock import MagicMock
+
+    run = MagicMock()
+    monkeypatch.setattr(release_preflight.subprocess, "run", run)
+    release_preflight.migrate_once("postgresql+psycopg://db.invalid/target")
+    args, = run.call_args.args
+    assert args == [release_preflight.sys.executable, "-m", "scripts.release_preflight", "--locked-migrate"]
+    assert run.call_args.kwargs["env"]["FLOWOPS_DATABASE_URL"] == "postgresql+psycopg://db.invalid/target"
+    assert run.call_args.kwargs["timeout"] == 600 and run.call_args.kwargs["check"] is True
+
+
+def test_locked_child_revalidates_configuration(monkeypatch):
+    def reject(_):
+        raise ValueError("invalid configuration")
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Database lock started before child validation")
+
+    monkeypatch.setattr(release_preflight, "validate_release", reject)
+    monkeypatch.setattr(release_preflight, "_migrate_locked", unexpected)
+    with pytest.raises(ValueError, match="invalid configuration"):
+        release_preflight.main(locked=True)
 
 
 def test_local_rehearsal_flags_prevent_migration_before_database_access(monkeypatch, release_env):
@@ -121,3 +152,13 @@ def test_local_rehearsal_flags_prevent_migration_before_database_access(monkeypa
     monkeypatch.setattr(release_preflight, "migrate_once", unexpected)
     with pytest.raises(ValueError):
         release_preflight.main()
+
+
+def test_missing_packaged_revision_prevents_release_migration(monkeypatch):
+    monkeypatch.setattr(release_preflight, "validate_release", lambda _: None)
+    monkeypatch.setattr(release_preflight.build_info, "read_revision", lambda: None)
+    monkeypatch.setattr(release_preflight, "migrate_once", lambda _: pytest.fail("Migration started without revision"))
+    monkeypatch.setattr(release_preflight, "_migrate_locked", lambda _: pytest.fail("Child started without revision"))
+    for locked in (False, True):
+        with pytest.raises(ValueError, match="packaged build revision"):
+            release_preflight.main(locked=locked)

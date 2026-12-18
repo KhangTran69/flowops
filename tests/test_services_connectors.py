@@ -199,6 +199,11 @@ class _PollResponse:
     (_PollResponse([b"x" * (connectors.MAX_POLL_RESPONSE_BYTES + 1)]), "size limit"),
     (_PollResponse([b'{"issues":{}}']), "page shape"),
     (_PollResponse([b'{"issues":[null]}']), "invalid or excessive"),
+    (_PollResponse([b'{"issues":[{"id":"42","id":"43"}]}']), "Duplicate JSON member"),
+    (_PollResponse([b'{"issues":[],"issues":[]}']), "Duplicate JSON member"),
+    (_PollResponse([b'{"issues":[{"value":NaN}]}']), "Non-finite JSON"),
+    (_PollResponse([b'{"issues":[{"value":1e999}]}']), "Non-finite JSON"),
+    (_PollResponse([b'{"issues":[{"value":-1e999}]}']), "Non-finite JSON"),
 ])
 def test_poll_response_is_bounded_and_closed(response, message):
     with pytest.raises(ValueError, match=message):
@@ -561,3 +566,39 @@ def test_servicenow_short_pages_preserve_checkpoint_and_replay_delayed_records(f
     assert not pages
     with db.SessionLocal() as session:
         assert session.query(db.EventRecord).count() == 5
+
+
+@pytest.mark.parametrize("provider", ["jira", "servicenow"])
+@pytest.mark.parametrize("raw", [
+    "{broken",
+    "[]",
+    '{"cursor":123}',
+    '{"cursor":"next","watermark":"2026-12-12T12:00:00+00:00"}',
+    '{"watermark":"2026-12-12T12:00:00+00:00","config_digest":"wrong"}',
+    '{"window_end":"2026-12-12T12:00:00+00:00","window_end":null}',
+    '{"failures":1e999}',
+])
+def test_corrupt_incremental_checkpoint_is_not_silently_replaced(fresh_db, monkeypatch, provider, raw):
+    at = datetime(2026, 12, 12, 12, 15, tzinfo=timezone.utc)
+    with db.SessionLocal() as session:
+        record = db.ConnectorRecord(
+            name="Damaged incremental checkpoint", connector_type=provider, kind="polling",
+            enabled=True, config_json='{"incremental_polling":true}', cursor_json=raw,
+        )
+        session.add(record)
+        session.commit()
+        record_id = record.id
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("A corrupt checkpoint must not construct a provider or fetch pages")
+
+    monkeypatch.setattr(connectors, "build_connector", unexpected)
+    assert connectors.poll_all_connectors(at, only_due=False) == 0
+    with db.SessionLocal() as session:
+        record = session.get(db.ConnectorRecord, record_id)
+        assert record.cursor_json == raw
+        assert record.last_polled_at is not None
+        assert session.query(db.EventRecord).count() == 0
+        failures = session.query(db.ExecutionLogRecord).filter_by(action="connector.poll_failed").all()
+        assert len(failures) == 1
+        assert "InvalidIncrementalCheckpoint" in failures[0].detail

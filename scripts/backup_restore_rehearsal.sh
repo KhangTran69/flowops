@@ -165,13 +165,26 @@ START="$(now)"
 digest_sql() {
   printf "SELECT md5(COALESCE(string_agg(row_hash, ',' ORDER BY row_hash), '')) FROM (SELECT md5(to_jsonb(t)::text) AS row_hash FROM %s t) hashes" "$1"
 }
-for table in "${TABLES[@]}"; do
-  sql="$(digest_sql "$table")"
+# Discover every public application table, including newly added durability
+# ledgers. Quote identifiers in PostgreSQL before interpolating them.
+TABLE_INVENTORY_SQL="SELECT quote_ident(tablename) FROM pg_tables WHERE schemaname='public' ORDER BY tablename COLLATE \"C\""
+source_tables="$(docker compose exec -T postgres psql -U flowops -d flowops -v ON_ERROR_STOP=1 -tAc "$TABLE_INVENTORY_SQL")"
+target_tables="$(docker exec "$REHEARSAL_CONTAINER" psql -U flowops -d flowops -v ON_ERROR_STOP=1 -tAc "$TABLE_INVENTORY_SQL")"
+[[ -n "$source_tables" && "$source_tables" == "$target_tables" ]] || { echo "Restored table inventory mismatch." >&2; exit 1; }
+while IFS= read -r table; do
+  sql="$(digest_sql "public.$table")"
   source_digest="$(docker compose exec -T postgres psql -U flowops -d flowops -v ON_ERROR_STOP=1 -tAc "$sql")"
   target_digest="$(docker exec "$REHEARSAL_CONTAINER" psql -U flowops -d flowops -v ON_ERROR_STOP=1 -tAc "$sql")"
   [[ "$source_digest" == "$target_digest" ]] || { echo "Content digest mismatch: $table" >&2; exit 1; }
-done
+done <<< "$source_tables"
+# Sequence configuration and persisted allocation position matter even when
+# table rows match: a stale sequence can collide with restored primary keys.
+SEQUENCE_SQL="SELECT md5(COALESCE(string_agg(to_jsonb(s)::text, ',' ORDER BY sequencename COLLATE \"C\"), '')) FROM pg_sequences s WHERE schemaname='public'"
+source_sequences="$(docker compose exec -T postgres psql -U flowops -d flowops -v ON_ERROR_STOP=1 -tAc "$SEQUENCE_SQL")"
+target_sequences="$(docker exec "$REHEARSAL_CONTAINER" psql -U flowops -d flowops -v ON_ERROR_STOP=1 -tAc "$SEQUENCE_SQL")"
+[[ "$source_sequences" == "$target_sequences" ]] || { echo "Restored sequence state mismatch." >&2; exit 1; }
 echo "  CONTENT_INTEGRITY: PASS"
+echo "  SEQUENCE_INTEGRITY: PASS"
 # A failed SQL restore transaction must return nonzero and roll back. The
 # injected row exists only inside the disposable target transaction.
 if printf "%s\n" "BEGIN; CREATE TABLE flowops_rehearsal_failure_probe(id integer); SELECT 1/0; COMMIT;" | \
@@ -182,6 +195,32 @@ probe="$(docker exec "$REHEARSAL_CONTAINER" psql -U flowops -d flowops -tAc "SEL
 [[ "$probe" == "t" ]] || { echo "Injected failure left database state behind." >&2; exit 1; }
 echo "  RESTORE_FAILURE_ROLLBACK: PASS"
 stage "content_integrity_and_failure_injection" "$START"
+
+# Use separate disposable databases on the temporary restore server. Never
+# seed alert fixtures into the running application's source database.
+START="$(now)"
+for role in sender receiver; do
+  docker exec "$REHEARSAL_CONTAINER" createdb -U flowops "flowops_alert_${role}"
+  docker exec "$REHEARSAL_CONTAINER" createdb -U flowops "flowops_alert_${role}_restored"
+done
+alert_rehearsal() {
+  docker compose exec -T \
+    -e FLOWOPS_DISPOSABLE_ALERT_REHEARSAL=1 \
+    -e FLOWOPS_ENVIRONMENT=development \
+    -e FLOWOPS_DATABASE_URL="postgresql+psycopg://flowops:flowops@${REHEARSAL_CONTAINER}:5432/flowops_alert_sender" \
+    app python -m scripts.rehearse_alert_custody "$1"
+}
+alert_rehearsal seed
+for role in sender receiver; do
+  docker exec "$REHEARSAL_CONTAINER" pg_dump -U flowops --no-owner --no-privileges "flowops_alert_${role}" > "${WORK_DIR}/alert-${role}.sql"
+  [[ -s "${WORK_DIR}/alert-${role}.sql" ]]
+  docker exec -i "$REHEARSAL_CONTAINER" psql -U flowops -d "flowops_alert_${role}_restored" -v ON_ERROR_STOP=1 -q \
+    < "${WORK_DIR}/alert-${role}.sql" > /dev/null
+done
+alert_rehearsal reconcile
+# Original sender was deliberately abandoned and must remain unchanged.
+[[ "$(docker exec "$REHEARSAL_CONTAINER" psql -U flowops -d flowops_alert_sender -tAc "SELECT status || ':' || attempts FROM alert_deliveries")" == "pending:1" ]]
+stage "alert_custody_restore" "$START"
 
 echo "Stage 3/4: replay the migration chain on the restored copy"
 echo "  (scripts/check_manual_ticket_migration.py: 0016 down/up roundtrip on restored data)"
@@ -237,7 +276,10 @@ PY
   echo "commit: ${GIT_SHA}"
   echo "result: PASS"
   echo "pre_migration_content_integrity: PASS"
+  echo "pre_migration_public_table_inventory: PASS"
+  echo "pre_migration_sequence_integrity: PASS"
   echo "injected_restore_transaction_rollback: PASS"
+  echo "separate_alert_custody_restore_and_replay: PASS"
   echo "tables_reconciled: ${TABLES[*]}"
   echo "alembic_version_after_replay: ${restored_version}"
   for index in "${!STAGE_NAMES[@]}"; do

@@ -40,6 +40,10 @@ export type ChecklistItem = {
   requires_approval: boolean
   status: string
   depends_on: string[]
+  action?: string | null
+  join_mode?: 'all' | 'any'
+  when?: string[]
+  sla_remaining_minutes?: number | null
   overdue: boolean
   sla_due_at: string | null
   output: Record<string, unknown> | null
@@ -91,6 +95,9 @@ export type DefinitionStep = {
 export type DefinitionVersion = { version: number; checksum: string; steps: DefinitionStep[]; created_by: string | null; created_at: string; published_at: string | null }
 export type WorkflowDefinition = { key: string; name: string; request_type: string; status: string; current_version: number | null; versions: DefinitionVersion[] }
 export type DefinitionDiff = { from_version: number; to_version: number; added: string[]; removed: string[]; changed: string[] }
+export type DefinitionMigration = Omit<DefinitionDiff, 'from_version'> & {
+  from_version: number | null; dry_run: boolean; statuses: Record<string, string>
+}
 export type NotificationDelivery = {
   id: number
   url: string

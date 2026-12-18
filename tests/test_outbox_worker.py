@@ -263,3 +263,38 @@ def test_corrupt_notification_does_not_block_following_delivery(database, monkey
     delivered = outbox_worker.run_once()
     assert delivered is not None and delivered.id == good_id and delivered.status == "delivered"
     assert deliveries == [{"event": "ticket.created"}]
+
+
+def test_trigger_delivery_reconciliation_records_interrupted_attempt_and_takeover(database):
+    notification_id = _insert()
+    with db.SessionLocal() as session:
+        row = session.get(db.NotificationOutboxRecord, notification_id)
+        row.payload_json = (
+            '{"event":"trigger.fired","event_fingerprint":"v2:' + "a" * 64
+            + '","delivery_key":"' + "b" * 64 + '"}'
+        )
+        session.commit()
+    at = db.utcnow()
+    with db.SessionLocal() as session:
+        first = outbox.claim_delivery(session, now=at, lease_seconds=1)
+        assert first is not None
+        token = first.lease_owner_token
+    later = at + timedelta(seconds=2)
+    with db.SessionLocal() as session:
+        replacement = outbox.claim_delivery(session, now=later)
+        assert replacement is not None and replacement.attempts == 2
+        assert outbox.finalize_delivery(session, notification_id, token, success=True,
+                                        attempt_delta=1, error=None, max_attempts=5, now=later) is None
+        session.rollback()
+        assert outbox.finalize_delivery(session, notification_id, replacement.lease_owner_token,
+                                        success=True, attempt_delta=1, error=None, max_attempts=5, now=later) == "delivered"
+        session.commit()
+    with db.SessionLocal() as session:
+        evidence = session.execute(select(db.ExecutionLogRecord).where(
+            db.ExecutionLogRecord.correlation_id == "b" * 64
+        ).order_by(db.ExecutionLogRecord.id)).scalars().all()
+        assert [record.action for record in evidence] == [
+            "notification.trigger_claimed", "notification.trigger_claimed", "notification.trigger_delivered",
+        ]
+        assert "attempt 1" in evidence[0].detail and "attempt 2" in evidence[1].detail
+        assert all("v2:" + "a" * 64 in record.detail for record in evidence)

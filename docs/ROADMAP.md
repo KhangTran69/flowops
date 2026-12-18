@@ -13,6 +13,16 @@ work lands. It is the source of truth for *what is next*; the
 
 ---
 
+## Combined candidate reconciliation — 2026-12-17
+
+- `main` now contains merged #163 at `9619e13c46e45bfb947026bf49fbafc4f33b4a95`; its tree is identical to the previously validated #163 revision. The integration preserves the complete #172 ancestry.
+- [PR #172 CI 49488218988](https://github.com/KhangTran69/flowops/actions/runs/49488218988) at `e033651127bd96754b74afab463bdef45378c7f3`: 12/14 jobs passed; 1,127 regression tests passed, 117 skipped, 88.44% application coverage. PostgreSQL reliability tests separately passed 147 with one skipped. The browser and disposable PostgreSQL benchmark steps failed.
+- The responsive browser assertion now checks the visible record at desktop and mobile widths. PostgreSQL benchmark data is created in a dedicated database and migrated from empty, separate from ORM-resetting test fixtures. These corrections preserve the workload, coverage floor, browser journeys and migration checks. Candidate CI remains required.
+- Dependabot #173 CI 49661064859 failed dependency installation on Python 3.10 after discarding universal lock markers (including the coverage fallback). The integration carries its four intended version updates while preserving the existing Python 3.10 and cross-platform pins. Full dependency installation and validation remain required.
+- No independent review or external acceptance is established by these historical results. Manual accessibility, protected Entra, representative staging, live connectors and native bridges, independent external alert custody and the public demo remain gated.
+
+The first corrected integration [#174, CI 50009651740](https://github.com/KhangTran69/flowops/actions/runs/50009651740) at `00a08f6266dad67796b886534fbb50078f3df38a` passed 13/14 jobs, including all four Python versions, 1,127 passed (117 skipped), 88.44% application coverage, PostgreSQL reliability and disposable benchmarks, and isolated/protected synthetic browser journeys. The new sole failure was npm audit on transitive semver 6.3.1 (GHSA-rfgr-cjwv-66j6). The lock is advanced to the patched 6.3.2 within both existing Babel dependency ranges, leaving the moderate advisory gate in place. Exact-revision CI must confirm the update.
+
 ## Verified main baseline — 2026-12-15
 
 - Integration [PR #162](https://github.com/KhangTran69/flowops/pull/162) at
@@ -22,6 +32,96 @@ work lands. It is the source of truth for *what is next*; the
   [run 49258639650](https://github.com/KhangTran69/flowops/actions/runs/49258639650):
   1017 passed, 96 skipped, 88.22% application coverage (87% floor).
   Protected environment acceptance and external release gates remain open.
+
+
+## Verified migration preview and candidate integration — 2026-12-15
+
+- [PR #163](https://github.com/KhangTran69/flowops/pull/163), exact revision
+  `12dff35b6f1af26c132f7729a01931ca01b1f3b9`, passed 14/14 CI jobs in
+  [run 49480681226](https://github.com/KhangTran69/flowops/actions/runs/49480681226):
+  1,024 passed, 96 skipped, 88.22% application coverage (87% minimum).
+- The combined review candidate incorporates #164 React migration controls,
+  #165 native authoring preflight, #167 checkpoint integrity, and #166 canary
+  reconciliation. Earlier #164 runs failed on the missing additive OpenAPI
+  migration precondition; the corrected snapshot includes it. The combined
+  candidate still requires its own terminal CI evidence. Concurrent #169 adds
+  a protected synthetic signed-session migration journey with missing-CSRF and
+  cross-tenant denial. The combined branch also preserves focus on migration
+  success, invalidates stale previews and rejects contradictory step changes.
+  This is not real Entra or manual accessibility acceptance.
+- Candidate recovery improvements compare every public table and sequence
+  metadata before migration replay, and add monitoring rules and regression
+  fixtures for a partial scrape outage and failed workflow jobs. These are
+  proposed synthetic safeguards, not protected staging acceptance or evidence
+  of durable external alert delivery. No release gate is lifted.
+
+The follow-up candidate adds workforce task filtering, recent automation-error
+visibility and accessible action confirmation, plus rejection of exponent-overflow
+JSON in provider pages and incremental checkpoints. Its browser and offline
+regressions require CI; this does not release workforce browser access.
+
+
+- Corrected [PR #164](https://github.com/KhangTran69/flowops/pull/164), revision
+  `70117c3491521279a64dce80b29362b1a3665d77`, passed all 14 jobs in
+  [CI 49481553873](https://github.com/KhangTran69/flowops/actions/runs/49481553873):
+  1,024 passed, 96 skipped, 88.22% application coverage. This confirms the
+  additive migration OpenAPI correction, not combined acceptance. At the
+  evidence check, #168 run 49483015867 at b68d9db was still queued.
+- Follow-up #170 adds local workforce error visibility, task filters and
+  keyboard confirmation; strict finite JSON and consistent receipt checks
+  across bridge authoring artifacts; a lost-acknowledgment replay regression;
+  same-session release migration locking and target verification; and
+  fixed-label receipt/callback monitoring with recovery tests. These changes
+  require terminal CI and independent review. Real workspace export, protected
+  Entra, manual WCAG, representative staging, durable external alert receipt,
+  and public deployment are not established by these changes.
+
+
+- The durable alert candidate adds migration 0019, a private authenticated
+  Alertmanager intake and receiver inbox, a persisted bounded retry budget,
+  fenced concurrent claims, immutable event IDs, strict acknowledgment checks,
+  explicit operator requeue and a separate escalation signal. Offline and
+  PostgreSQL tests exercise lost acknowledgment, duplicate receipt, stale owner,
+  interruption, retry exhaustion and recovery; CI evidence remains pending.
+  Actual protected alert delivery, independent on-call escalation and production
+  deployment remain gated. See [durable alerts](runbooks/durable-alerts.md).
+
+
+The guided demo mutation path now rejects non-loopback origins before network
+access and requires an explicit disposable-stack opt-in for the six-stop
+journey. Local bearer and signing credentials are no longer passed as command
+arguments. This is a release safety improvement; deployed demo acceptance
+remains open.
+
+
+The deployment candidate now packages API and React build revision metadata,
+requires a valid packaged marker before protected Fly migrations, and checks
+both served revisions before and after protected screenshot capture. CI
+checks markers against the actual checkout. This is build verification, not
+independent provider image attestation or deployed acceptance.
+
+The request-detail parity candidate adds typed checklist and action-attempt
+history and pre-run approval using the existing operator API. Run control
+visibility now matches the backend's actual terminal-state semantics. Browser and proxy regressions require CI. The proxy's fixed pre-run constraint is checked under the request lock so it
+cannot become an alternate run-time approval path. Manual execution,
+completion and ChatOps parity remain open, along with production workforce
+identity and retirement acceptance.
+
+Trigger notification reconciliation now carries a stable receiver dedupe
+key and original normalized fingerprint. Claim and fenced completion audit
+records share that key; interrupted claims remain visible without an invented
+outcome. SQLite and PostgreSQL takeover regressions are added; actual provider
+receipt acceptance remains pending.
+
+The local workforce detail port now includes employee email, department and
+start date, readable approval evidence, setup progress, task ownership and
+asset-status filtering. Synthetic browser assertions are added; the protected
+workforce browser gate remains in force.
+
+The Docker backup rehearsal now includes a distinct synthetic sender/receiver
+custody restore, preserving an abandoned lease and committed receipt through
+separate pg_dump/restore operations and reconciling the original event after
+takeover. This is an added CI scenario, not a measured acceptance result.
 
 ## Verified integration evidence — 2026-12-14
 

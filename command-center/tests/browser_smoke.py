@@ -53,7 +53,15 @@ def _seed_workforce_failed_delivery(request_id):
 
     url = os.environ["FLOWOPS_DATABASE_URL"]
     assert url.startswith("sqlite:///")
+    from datetime import datetime, timezone
+
     with sqlite3.connect(url.removeprefix("sqlite:///"), timeout=10) as connection:
+        connection.execute(
+            "INSERT INTO workforce_audit_events (actor_subject, action, entity_type, entity_id, detail, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            ("synthetic-browser-fixture", "automation.error", "automation_event", "browser-error-event",
+             "Synthetic independent automation error", datetime.now(timezone.utc).isoformat()),
+        )
         result = connection.execute(
             "UPDATE workforce_automation_events SET delivery_status='FAILED', attempts=5, "
             "last_error='Synthetic delivery failure' WHERE request_id=? AND delivery_status='PENDING'",
@@ -145,6 +153,20 @@ def main():
         row = page.locator("table:visible tbody tr").filter(has_text="Browser Test")
         expect(row).to_be_visible(timeout=15000)
         row.click()
+        checklist = page.get_by_role("region", name="Request checklist")
+        expect(checklist.get_by_text("Create user account", exact=True).first).to_be_visible(timeout=15000)
+        approval = checklist.get_by_role("button", name="Approve Create user account", exact=True)
+        expect(approval).to_be_visible(timeout=15000)
+        approval.click()
+        manual = page.get_by_role("dialog", name="Approve checklist step?")
+        expect(manual.get_by_role("button", name="Cancel")).to_be_focused()
+        page.keyboard.press("Escape")
+        expect(approval).to_be_focused()
+        approval.click()
+        manual.get_by_role("button", name="Record approval").click()
+        expect(checklist.get_by_role("status")).to_have_text("Checklist approval recorded.")
+        expect(checklist.get_by_role("button", name="Approve Create user account", exact=True)).not_to_be_visible(timeout=15000)
+        expect(page.get_by_role("region", name="Request action attempts").get_by_text("No action attempts recorded.")).to_be_visible()
         page.get_by_role("button", name="Start run").click()
         page.get_by_role("dialog").get_by_role("button", name="Start run").click()
         expect(page.get_by_role("link", name="Open run")).to_be_visible(timeout=15000)
@@ -213,6 +235,43 @@ def main():
         editor.get_by_role("button", name="Create version").click()
         expect(editor).not_to_be_visible(timeout=15000)
         expect(page.get_by_role("button", name="v2", exact=False)).to_be_visible(timeout=15000)
+        # Create a pinned request against the published version, then exercise
+        # the real preview, rejection and migration through the React console.
+        seeded = page.request.post(base + "/api/flowops", headers={"X-FlowOps-Request": "1"}, data={
+            "method": "POST", "path": "/onboarding-requests", "body": {
+                "request_type": "onboarding", "employee_name": "Migration Browser Test",
+                "employee_email": "migration@example.test", "department": "IT", "requester_id": 7,
+                "definition_key": "my-workflow", "definition_version": 1,
+            },
+        }).json()
+        assert seeded["ok"], seeded
+        migration_id = seeded["data"]["id"]
+        page.goto(base + f"/requests/{migration_id}")
+        panel = page.get_by_role("region", name="Workflow definition migration")
+        expect(panel.get_by_text("Pinned definition: my-workflow · Version 1")).to_be_visible(timeout=15000)
+        panel.get_by_label("Target version").fill("2")
+        panel.get_by_role("button", name="Preview migration").click()
+        expect(panel.get_by_role("heading", name="Migration preview: v1 to v2")).to_be_focused(timeout=15000)
+        panel.get_by_role("button", name="Apply migration").click()
+        confirm = page.get_by_role("dialog", name="Apply workflow migration?")
+        expect(confirm.get_by_role("button", name="Cancel")).to_be_focused()
+        confirm.get_by_role("button", name="Apply migration").click()
+        expect(panel.get_by_role("alert")).to_be_focused(timeout=15000)
+        expect(panel.get_by_role("alert")).to_contain_text("unpublished")
+        published = page.request.post(base + "/api/flowops", headers={"X-FlowOps-Request": "1"}, data={
+            "method": "POST", "path": "/workflow-definitions/my-workflow/publish", "body": {"version": 2},
+        }).json()
+        assert published["ok"], published
+        panel.get_by_role("button", name="Preview migration").click()
+        expect(panel.get_by_role("heading", name="Migration preview: v1 to v2")).to_be_visible(timeout=15000)
+        panel.get_by_role("button", name="Apply migration").click()
+        confirm.get_by_role("button", name="Apply migration").click()
+        expect(panel.get_by_text("Pinned definition: my-workflow · Version 2")).to_be_visible(timeout=15000)
+        expect(panel.get_by_role("status")).to_have_text("Migration applied to version 2.")
+        expect(panel.get_by_role("status")).to_be_focused()
+        expect(panel.get_by_role("button", name="Apply migration")).not_to_be_visible()
+        print("REQUEST_MIGRATION_PASS", flush=True)
+        page.goto(base + "/definitions/my-workflow")
         page.set_viewport_size({"width": 390, "height": 844})
         expect(page.get_by_role("navigation", name="Main")).not_to_be_visible()
         menu = page.get_by_role("button", name="Open menu")
@@ -353,11 +412,23 @@ def main():
             details.press('Enter')
             expect(page.get_by_role('heading', name=f'Request #{request_id}', exact=True)).to_be_focused()
             expect(details).to_have_attribute('aria-expanded', 'true')
+            detail = page.locator('#workforce-request-detail')
+            expect(detail.get_by_text('workforce-smoke@example.test', exact=True)).to_be_visible(timeout=15000)
+            expect(detail.get_by_text('2027-01-15', exact=True)).to_be_visible()
+            expect(detail.get_by_text('No approval decision recorded.', exact=True)).to_be_visible()
             page.get_by_role('button', name='Close details', exact=True).press('Enter')
             expect(details).to_be_focused()
             expect(details).to_have_attribute('aria-expanded', 'false')
-            page.once('dialog', lambda dialog: dialog.accept())
-            row.get_by_role('button', name='Submit for approval').click()
+            submit = row.get_by_role('button', name='Submit for approval')
+            submit.focus()
+            submit.press('Enter')
+            confirmation = page.get_by_role('dialog', name='Submit for approval?')
+            expect(confirmation.get_by_role('button', name='Cancel')).to_be_focused()
+            page.keyboard.press('Escape')
+            expect(submit).to_be_focused()
+            expect(row.get_by_text('DRAFT', exact=True)).to_be_visible()
+            submit.click()
+            confirmation.get_by_role('button', name='Submit for approval').click()
             expect(row.get_by_text('PENDING_APPROVAL', exact=True)).to_be_visible(timeout=15000)
             page.get_by_role('button', name='Approvals', exact=True).click()
             row = page.locator('table:visible tbody tr').filter(has_text='Synthetic Workforce Employee')
@@ -365,6 +436,13 @@ def main():
             row.get_by_label('Approval comment').fill('Synthetic manager approval')
             row.get_by_role('button', name='Approve', exact=True).click()
             expect(row).not_to_be_visible(timeout=15000)
+            page.get_by_role('button', name='Requests', exact=True).click()
+            page.get_by_role('button', name=f'Details #{request_id}', exact=True).click()
+            detail = page.locator('#workforce-request-detail')
+            expect(detail.get_by_text('Synthetic manager approval', exact=True)).to_be_visible(timeout=15000)
+            expect(detail.get_by_role('columnheader', name='Assignee', exact=True)).to_be_visible()
+            expect(detail.get_by_text('0 of', exact=False)).to_be_visible()
+            page.get_by_role('button', name='Close details', exact=True).click()
             page.get_by_role('button', name='IT tasks', exact=True).click()
             expect(page.locator('table:visible tbody tr').filter(has_text='Prepare laptop')).to_be_visible(timeout=15000)
             laptop = page.locator('table:visible tbody tr').filter(has_text='Prepare laptop')
@@ -373,19 +451,34 @@ def main():
             laptop.get_by_label('Completion notes').fill('Synthetic verification')
             laptop.get_by_role('button', name='Save task').click()
             expect(laptop.get_by_role('cell', name='DONE', exact=True)).to_be_visible(timeout=15000)
+            page.get_by_label('Filter task status').select_option('DONE')
+            page.get_by_role('button', name='Filter tasks').click()
+            expect(laptop).to_be_visible(timeout=15000)
+            expect(page.locator('table:visible tbody tr').filter(has_text='Simulate account provisioning')).not_to_be_visible()
+            page.get_by_role('button', name='Clear filters').click()
+            expect(page.locator('table:visible tbody tr').filter(has_text='Simulate account provisioning')).to_be_visible(timeout=15000)
             _seed_workforce_failed_delivery(request_id)
             page.get_by_role('button', name='Automation', exact=True).click()
             failed_event = page.locator('table:visible tbody tr').filter(has_text='Synthetic delivery failure')
             expect(failed_event).to_be_visible(timeout=15000)
             retry = failed_event.get_by_role('button', name='Retry simulated delivery', exact=True)
             expect(retry).to_be_visible()
-            page.once('dialog', lambda dialog: dialog.accept())
             retry.click()
+            page.get_by_role('dialog', name='Retry simulated delivery?').get_by_role(
+                'button', name='Retry simulated delivery').click()
             expect(failed_event).not_to_be_visible(timeout=15000)
+            error_region = page.get_by_role('region', name='Recent automation errors')
+            error_message = error_region.get_by_text('Synthetic independent automation error', exact=True)
+            visible_error = error_message.and_(page.locator(':visible'))
+            expect(visible_error).to_be_visible(timeout=15000)
+            page.set_viewport_size({'width':390,'height':844})
+            expect(visible_error).to_be_visible(timeout=15000)
+            page.set_viewport_size({'width':1280,'height':900})
             simulate = page.get_by_role('button', name='Simulate provisioning', exact=True)
             expect(simulate).to_be_visible(timeout=15000)
-            page.once('dialog', lambda dialog: dialog.accept())
             simulate.click()
+            page.get_by_role('dialog', name='Simulate provisioning?').get_by_role(
+                'button', name='Simulate provisioning').click()
             expect(page.locator('table:visible tbody tr').filter(has_text='SUCCEEDED')).to_be_visible(timeout=15000)
             page.get_by_role('button', name='IT tasks', exact=True).click()
             expect(page.locator('table:visible tbody tr').filter(has_text='Simulate account provisioning').get_by_text('DONE', exact=True)).to_be_visible(timeout=15000)
@@ -403,6 +496,10 @@ def main():
             asset.get_by_role('button', name='Return asset', exact=True).click()
             expect(asset.get_by_role('cell', name='AVAILABLE', exact=True)).to_be_visible(timeout=15000)
             asset_id = asset.locator('td').first.inner_text()
+            page.get_by_label('Filter asset status').select_option('ASSIGNED')
+            expect(asset).not_to_be_visible(timeout=15000)
+            page.get_by_label('Filter asset status').select_option('AVAILABLE')
+            expect(asset).to_be_visible(timeout=15000)
             page.set_viewport_size({'width':390,'height':844})
             history = page.get_by_role('button', name=f'History #{asset_id}', exact=True)
             expect(history).to_be_visible()

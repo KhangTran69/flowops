@@ -6,6 +6,7 @@ overwrite a takeover or double-finalize the row.
 """
 
 import os
+import re
 import uuid
 from collections.abc import Iterator
 from datetime import datetime, timedelta
@@ -17,6 +18,27 @@ from sqlalchemy.orm import Session
 from src import db, jobs, lease_clock, payloads
 
 DEFAULT_LEASE_SECONDS = 60
+
+
+def _record_trigger_attempt(session, record, phase, actor_subject=None):
+    """Append redacted reconciliation evidence atomically with lease transitions."""
+    if record is None:
+        return
+    payload = decode_payload(record.payload_json)
+    if not payload or payload.get("event") != "trigger.fired":
+        return
+    key = payload.get("delivery_key")
+    fingerprint = payload.get("event_fingerprint")
+    if not isinstance(key, str) or not re.fullmatch(r"[0-9a-f]{64}", key):
+        return
+    if not isinstance(fingerprint, str) or not re.fullmatch(r"v2:[0-9a-f]{64}", fingerprint):
+        return
+    db.log_execution(
+        session, run_id=uuid.uuid4().hex[:12], action=f"notification.trigger_{phase}",
+        status="success" if phase in ("claimed", "delivered") else "failure",
+        detail=f"outbox #{record.id}; attempt {record.attempts}; event={fingerprint}; phase={phase}",
+        correlation_id=key, actor_subject=actor_subject or "notification-worker",
+    )
 
 
 def enqueue_delivery(
@@ -105,6 +127,7 @@ def claim_delivery(
                              status="failure", ticket_id=record.ticket_id if record else None,
                              duration_ms=0, detail=f"outbox #{notification_id}: abandoned attempt budget exhausted",
                              actor_subject=actor_subject)
+            _record_trigger_attempt(session, record, "abandoned", actor_subject)
             continue
         result = session.execute(
             update(table)
@@ -118,6 +141,8 @@ def claim_delivery(
             )
         )
         if result.rowcount == 1:  # type: ignore[attr-defined]  # rowcount is CursorResult-only at runtime
+            claimed = session.get(table, notification_id, populate_existing=True)
+            _record_trigger_attempt(session, claimed, "claimed", actor_subject)
             session.commit()
             session.expire_all()
             # The commit releases the row lock. Never return a replacement
@@ -188,7 +213,11 @@ def finalize_delivery(
         )
         .values(**values)
     )
-    return resulting if outcome.rowcount == 1 else None  # type: ignore[attr-defined]  # rowcount is CursorResult-only at runtime
+    if outcome.rowcount != 1:  # type: ignore[attr-defined]
+        return None
+    record = session.get(table, notification_id, populate_existing=True)
+    _record_trigger_attempt(session, record, resulting)
+    return resulting
 
 
 def decode_payload(value: str) -> dict[str, Any] | None:

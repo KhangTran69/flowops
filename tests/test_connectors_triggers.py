@@ -1,5 +1,6 @@
 """v1.4 event-driven triggers & connector framework (in-process, offline)."""
 
+import json
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -106,7 +107,10 @@ def test_notify_trigger_fires_once_per_event_with_dedupe(client):
     with db.SessionLocal() as session:
         outbox = session.query(db.NotificationOutboxRecord).all()
         assert len(outbox) == 1
-        assert '"event": "trigger.fired"' in outbox[0].payload_json.replace("'", '"') or "trigger.fired" in outbox[0].payload_json
+        payload = json.loads(outbox[0].payload_json)
+        assert payload["event"] == "trigger.fired"
+        assert payload["event_fingerprint"] == body["fingerprint"]
+        assert len(payload["delivery_key"]) == 64
         rule_row = session.get(db.TriggerRuleRecord, 1)
         assert rule_row.fired_count == 1
 
@@ -668,6 +672,39 @@ def test_console_checkpoint_corrupt_metadata_is_isolated(client, config, cursor)
     assert response.json()[0]["watermark"] is None
     assert response.json()[0]["window_end"] is None
     assert client.post(f"/connectors/{cid}/recover-window", headers=ADMIN).status_code == 409
+
+
+def test_incremental_resume_requires_explicit_recovery_of_damaged_checkpoint(client, monkeypatch):
+    monkeypatch.setenv("FLOWOPS_CONNECTOR_ALLOWED_HOSTS_JSON", '{"*":["j.example"]}')
+    monkeypatch.setenv("FLOWOPS_CONNECTOR_JIRA_API_TOKEN", "synthetic")
+    payload = {
+        "name": "Jira sandbox", "connector_type": "jira", "enabled": False,
+        "config": {"base_url": "https://j.example", "email": "jira@example.test",
+                   "api_token_env": "FLOWOPS_CONNECTOR_JIRA_API_TOKEN", "jql": "project=OPS",
+                   "incremental_polling": True, "track_updates": True, "provider_timezone": "UTC"},
+    }
+    created = client.post("/connectors", json=payload, headers=ADMIN)
+    assert created.status_code == 201, created.text
+    cid = created.json()["id"]
+    raw = '{"cursor":123,"window_end":"2026-12-12T12:00:00+00:00"}'
+    with db.SessionLocal() as session:
+        record = session.get(db.ConnectorRecord, cid)
+        record.cursor_json = raw
+        session.commit()
+
+    path = f"/connectors/{cid}"
+    status = client.get("/connectors/status", headers=ADMIN).json()[0]
+    assert status["incremental"] is True and status["checkpoint_valid"] is False
+    assert client.post(path + "/restart-window", headers=ADMIN).status_code == 409
+    assert client.post(path + "/recover-window", headers=ADMIN).status_code == 409
+    assert client.put(path, json={**payload, "enabled": True}, headers=ADMIN).status_code == 409
+    with db.SessionLocal() as session:
+        record = session.get(db.ConnectorRecord, cid)
+        assert record.cursor_json == raw and record.enabled is False
+
+    assert client.post(path + "/restart-scan", headers=ADMIN).status_code == 200
+    assert client.put(path, json={**payload, "enabled": True}, headers=ADMIN).status_code == 200
+    assert client.get("/connectors/status", headers=ADMIN).json()[0]["checkpoint_valid"] is True
 
 
 def test_slack_verification_requires_both_ingress_and_signature(client, monkeypatch):

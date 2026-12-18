@@ -192,6 +192,8 @@ def migrate_definition(
     _require_request_access(actor, record)
     if not record.definition_key:
         raise HTTPException(409, "Request is not pinned to a definition.")
+    if payload.expected_from_version is not None and record.definition_version != payload.expected_from_version:
+        raise HTTPException(409, "Pinned definition version changed. Preview the migration again.")
     definition = definitions.get_definition(session, record.definition_key)
     target = definitions.get_version(session, record.definition_key, payload.version)
     if definition is None or target is None:
@@ -616,6 +618,14 @@ def approve_item(
     session: Session = Depends(db.get_session),
 ) -> OnboardingRequestOut:
     """Approve a checklist step that requires human sign-off."""
+    # The React proxy requests a pre-run approval only. Preserve legacy API
+    # callers while fencing this browser path against a concurrent run start.
+    if request.headers.get("X-FlowOps-Pre-Run-Only") == "1":
+        locked = _lock_request_for_definition_or_completion(session, request_id, actor)
+        if locked is None:
+            raise HTTPException(404, "Onboarding request not found.")
+        if scheduler.get_run_for_request(session, request_id) is not None:
+            raise HTTPException(409, "A workflow run already exists; use its approval controls.")
     record, _ = _load_request(session, request_id)
     _require_request_access(actor, record)
     return _transition_item(

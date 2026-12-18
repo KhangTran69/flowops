@@ -27,6 +27,7 @@ from sqlalchemy import String, cast, func, select, text
 from sqlalchemy.orm import Session
 
 from src import (
+    build_info,
     db,
     idempotency,
     jobs,
@@ -260,6 +261,16 @@ def ready() -> dict:
     return {"status": "ready", "database": "ok"}
 
 
+@app.get("/build-info", include_in_schema=False)
+def build_revision() -> JSONResponse:
+    """Report packaged build metadata, never runtime identity or configuration."""
+    revision = build_info.read_revision()
+    return JSONResponse(
+        {"component": "api", "revision": revision},
+        status_code=200 if revision else 503, headers={"Cache-Control": "no-store"},
+    )
+
+
 @app.get("/metrics", include_in_schema=False)
 def metrics_endpoint(
     actor: Actor = Depends(_global_admin_actor),
@@ -339,7 +350,12 @@ def metrics_endpoint(
     run = db.WorkflowRunRecord
     workforce_event = db.WorkforceAutomationEventRecord
     timer = db.WorkflowTimerRecord
-    expired_jobs, expired_runs, expired_workforce, overdue_timers = session.execute(select(
+    staff_request = db.StaffOnboardingRecord
+    active_workforce = select(func.count()).select_from(workforce_event).join(
+        staff_request, (staff_request.id == workforce_event.request_id)
+        & staff_request.tenant_key.is_not_distinct_from(workforce_event.tenant_key),
+    ).where(staff_request.status.not_in(("CANCELLED", "REJECTED", "COMPLETED")))
+    expired_jobs, expired_runs, expired_workforce, overdue_timers, failed_workforce, overdue_callbacks = session.execute(select(
         select(func.count()).select_from(job).where(
             job.status == "running", job.lease_owner_token.is_not(None), job.lease_expires_at <= at,
         ).scalar_subquery(),
@@ -353,6 +369,13 @@ def metrics_endpoint(
         select(func.count()).select_from(timer).where(
             timer.status == "pending", timer.due_at <= at,
         ).scalar_subquery(),
+        active_workforce.where(
+            (workforce_event.delivery_status == "FAILED") | (workforce_event.workflow_status == "FAILED"),
+        ).scalar_subquery(),
+        active_workforce.where(
+            workforce_event.delivery_status == "DELIVERED", workforce_event.workflow_status == "WAITING",
+            workforce_event.delivered_at < at - _workforce_routes.CALLBACK_TIMEOUT,
+        ).scalar_subquery(),
     )).one()
     lines.extend([
         "# HELP flowops_expired_work_leases Active work with expired ownership by kind",
@@ -363,7 +386,20 @@ def metrics_endpoint(
         "# HELP flowops_overdue_sla_timers Pending SLA timers past their deadline",
         "# TYPE flowops_overdue_sla_timers gauge",
         f"flowops_overdue_sla_timers {overdue_timers}",
+        "# HELP flowops_workforce_automation_attention Active workforce automation requiring reconciliation",
+        "# TYPE flowops_workforce_automation_attention gauge",
+        f'flowops_workforce_automation_attention{{kind="failed"}} {failed_workforce}',
+        f'flowops_workforce_automation_attention{{kind="callback_overdue"}} {overdue_callbacks}',
     ])
+    alert_rows = dict(session.execute(
+        select(db.AlertDeliveryRecord.status, func.count()).group_by(db.AlertDeliveryRecord.status)
+    ).all())
+    lines.extend([
+        "# HELP flowops_alert_deliveries Durable alert handoffs by current state",
+        "# TYPE flowops_alert_deliveries gauge",
+    ])
+    for state in ("pending", "delivered", "escalated"):
+        lines.append(f'flowops_alert_deliveries{{status="{state}"}} {alert_rows.get(state, 0)}')
     triage_counts, apply_counts, provider_errors = metrics.snapshot_ai()
     lines.extend(
         [

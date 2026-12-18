@@ -9,6 +9,41 @@ groups:
           severity: warning
         annotations:
           summary: "FlowOps metrics scrape is unavailable"
+      - alert: FlowOpsMetricsReplicaUnavailable
+        expr: min(up{job="flowops-app"}) == 0 and max(up{job="flowops-app"}) == 1
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "A FlowOps metrics replica is unavailable"
+      - alert: FlowOpsFailedWorkflowJob
+        expr: max(flowops_workflow_jobs{status="failed"}) > 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Failed workflow jobs require reconciliation"
+      - alert: FlowOpsFailedTriggerReceipt
+        expr: max(flowops_trigger_receipts{status="failed"}) > 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Failed trigger receipts require reconciliation"
+      - alert: FlowOpsWorkforceAutomationAttention
+        expr: max by (kind) (flowops_workforce_automation_attention) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Active workforce automation requires reconciliation"
+      - alert: FlowOpsAlertRelayAttention
+        expr: max(flowops_alert_deliveries{status="escalated"}) > 0
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Durable alert handoff requires independent operator reconciliation"
       - alert: FlowOpsHighHttpErrorRate
         expr: |
           (sum(rate(flowops_http_requests_total{status=~"5.."}[5m]))

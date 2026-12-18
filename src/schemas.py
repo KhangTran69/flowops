@@ -215,6 +215,7 @@ class DefinitionPublishIn(BaseModel):
 class DefinitionMigrationIn(BaseModel):
     version: StrictInt = Field(ge=1)
     dry_run: StrictBool = True
+    expected_from_version: StrictInt | None = Field(default=None, ge=1)
 
 
 class DefinitionVersionOut(BaseModel):

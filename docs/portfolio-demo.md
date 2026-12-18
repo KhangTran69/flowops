@@ -29,7 +29,7 @@ six-stop guided journey with per-stop narration:
 ```bash
 docker compose up -d --wait
 docker compose exec app python -m scripts.seed_demo
-./scripts/demo_smoke.sh --journey
+FLOWOPS_DISPOSABLE_DEMO=1 ./scripts/demo_smoke.sh --journey
 ```
 
 The stops, in order:
@@ -55,9 +55,10 @@ The stops, in order:
    validate run status, completed approvals, SLA escalation and step statistics.
    The guided journey no longer depends on the Jinja analytics route.
 
-Point the journey at a deployed stack with
-`FLOWOPS_DEMO_URL=https://… FLOWOPS_DEMO_TOKEN=… ./scripts/demo_smoke.sh
---journey`. The screenshots in `docs/assets/` are captured from a seeded
+The guided journey is limited to an explicitly disposable loopback stack.
+It creates records, rotates the synthetic source credential and approves
+workflow steps, so never point it at a deployed demo. Use the protected
+read-only screenshot procedure below for an authorized deployed stack. The screenshots in `docs/assets/` are captured from a seeded
 stack with `python scripts/capture_demo_screenshots.py` (set
 `FLOWOPS_CONSOLE_URL` to a running command-center server to include the
 complete React screenshot pack).
@@ -358,10 +359,11 @@ React runs, approval journey and analytics in the operator context. It then
 requires a different verified global administrator in a new context for the
 definitions screenshot alone. Both contexts check the route and visible content. It does not start workflows or make changes.
 A failed check produces no new accepted manifest; no page content, identity
-subject or credential is logged. The manifest records hashes and the
-operator-supplied revision, not independent deployment attestation. Verify
-the real deployed revision separately and review each screenshot for synthetic
-data before publishing. Local previews are not deployed evidence.
+subject or credential is logged. The manifest records hashes, the operator-supplied expected revision, and
+matching packaged API and React build revision responses before and after
+capture. A missing or mixed revision fails closed. The build marker is not
+cryptographic image attestation: independently verify provider image digests
+and review each screenshot for synthetic data before publishing. Local previews are not deployed evidence.
 
 CI additionally exercises the complete React screenshot pack against a fresh loopback-only simulated database. That local artifact check is not deployed evidence.
 

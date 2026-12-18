@@ -4,8 +4,11 @@ The disposable demo canary creates and publishes a two-step definition with
 synthetic data, starts a single run through the existing API, and observes
 the separately running durable worker. It fails if the run does not complete
 within 90 seconds, if either step or job is missing/duplicated, if ownership
-was not cleared, or if completion events are missing. All adapters must be
-simulated. No production tenants, provider credentials or real user data are
+was not cleared, or if completion events are missing. It also reconciles the
+request's pinned definition version and checklist dependencies, verifies one
+success event per actual step attempt, and requires root success before
+dependent success before run completion. Equal event counts alone are
+insufficient. All adapters must be simulated. No production tenants, provider credentials or real user data are
 used.
 
 The Docker PostgreSQL CI job exercises this on every revision after existing

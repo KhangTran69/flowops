@@ -123,6 +123,17 @@ def _json_response(response):
     return response.json()
 
 
+def verify_packaged_revisions(request, app, console, expected):
+    """Require both served artifacts to report the intended packaged revision."""
+    evidence = {}
+    for component, url in (("api", app + "/build-info"), ("console", console + "/api/build-info")):
+        payload = _json_response(request.get(url, max_redirects=0))
+        if payload != {"component": component, "revision": expected}:
+            raise ValueError("Packaged deployment revision did not match.")
+        evidence[component] = expected
+    return evidence
+
+
 def verify_anonymous_boundary(request, app, console):
     """Require a clean browser context to fail all protected identity/read probes."""
     headers = {"X-FlowOps-Request": "1", "X-User-Role": "admin"}
@@ -166,6 +177,7 @@ def capture_pack(options):
         page = context.new_page()
         captured = []
         identity_evidence = {}
+        revision_evidence = {}
         try:
             if options["deployed"]:
                 identity_evidence.update(verify_anonymous_boundary(page.request, app, console))
@@ -174,6 +186,7 @@ def capture_pack(options):
                     page.goto(url)
                     input("Complete sign-in in the browser for the authorized demo, then press Enter here: ")
             if options["deployed"]:
+                revision_evidence = verify_packaged_revisions(page.request, app, console, options["revision"])
                 backend = _json_response(page.request.get(app + "/command-center/session", max_redirects=0))
                 frontend = _json_response(page.request.get(console + "/api/session", max_redirects=0))
                 identity_evidence.update(verify_identity(backend, frontend, options["tenant"]))
@@ -256,11 +269,15 @@ def capture_pack(options):
                         raise ValueError("Invalid synthetic approval request.")
                     capture(app + f"/ui/onboarding-requests/{request_id}", "approval-journey", "Marcus Webb")
                 capture(app + "/ui/analytics", "analytics", "Run analytics & SLA reporting")
+            if options["deployed"]:
+                if verify_packaged_revisions(page.request, app, console, options["revision"]) != revision_evidence:
+                    raise ValueError("Packaged deployment revision changed during capture.")
             manifest = {
                 "schema_version": 1,
                 "environment": "authorized_synthetic_deployed_demo" if options["deployed"] else "local_synthetic_preview",
                 "complete_react_pack": bool(console),
                 "expected_revision_operator_supplied": options["revision"] or None,
+                "packaged_revision_checks": revision_evidence,
                 "captured_at_utc": datetime.now(timezone.utc).isoformat(),
                 "viewport": VIEWPORT,
                 "identity_checks": identity_evidence,

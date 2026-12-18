@@ -104,6 +104,8 @@ def test_adapter_rejects_ambiguous_or_unencodable_event(raw):
 @pytest.mark.parametrize("raw", [
     b'{"status":"replayed","delivery_id":7,"delivery_status":[]}',
     b'{"status":"replayed","delivery_id":7,"delivery_status":"failed","delivery_status":"succeeded"}',
+    b'{"status":"queued","delivery_id":7,"metadata":-1e999}',
+    b'{"status":"queued","delivery_id":7,"delivery_status":"failed"}',
 ])
 def test_adapter_malformed_receipt_returns_uncertain_without_leaking_payload(raw):
     def upstream(request):

@@ -1,0 +1,33 @@
+# Example only: do not activate until the private relay and independent
+# on-call endpoint have been approved. Bind credentials from secret files.
+route:
+  receiver: flowops-durable-relay
+  group_by: [alertname, severity]
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 4h
+  routes:
+    - matchers:
+        - 'alertname="FlowOpsAlertRelayAttention"'
+      receiver: independent-on-call
+
+receivers:
+  - name: flowops-durable-relay
+    webhook_configs:
+      - url: https://relay.example.invalid/alerts/intake
+        send_resolved: true
+        max_alerts: 0
+        http_config:
+          authorization:
+            type: Bearer
+            credentials_file: /run/secrets/flowops-alert-ingress
+          follow_redirects: false
+  - name: independent-on-call
+    webhook_configs:
+      - url: https://on-call.example.invalid/alerts
+        send_resolved: true
+        http_config:
+          authorization:
+            type: Bearer
+            credentials_file: /run/secrets/independent-on-call
+          follow_redirects: false
