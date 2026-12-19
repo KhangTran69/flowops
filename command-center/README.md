@@ -80,6 +80,12 @@ method/path allowlist. Network and identity verification failures are denied.
   execution attempts. Progress counts successful checklist completions.
 - GET /workflow-definitions/{key}/diff?from=&to= compares immutable versions;
   definition operations remain global-admin-only.
+- Request detail exposes POST /onboarding-requests/{id}/definition to authorized
+  operators for a pinned request. Preview lists additions, removals, changes
+  and current statuses. Applying requires confirmation and the original pinned
+  version; a conflicting migration returns 409 and requires a new preview.
+  Backend tenant, publication and execution-ledger checks still apply. A preview
+  is informational and does not reserve a workflow or authorize its execution.
 - POST /workflow-runs/{id}/steps/{item_id}/approve or /reject requires an
   administrator, a pending approval, an active run, and a reason.
 - GET /command-center/summary provides tenant-scoped totals independent of
@@ -220,3 +226,33 @@ state, and focus an inline failure summary without clearing entered values.
 The synthetic browser journey checks backend validation rejection and a
 corrected retry. This is automated regression evidence, not a manual WCAG
 audit or production workforce release.
+
+Migration previews reject duplicate or contradictory step changes. Refreshing a
+request after migration preserves its focused success announcement; a changed
+pinned version invalidates an outstanding preview. Request-start and migration
+controls require a verified administrator or operator session; the backend
+continues to enforce the actual actor and tenant permissions.
+
+The local workforce task list now exposes the existing server-side status,
+assignee and overdue filters, resetting pagination on a filter change. The
+automation page shows errors from the latest 100 audit entries, matching the
+legacy page's bounded audit lookup. Recovery and request actions use the
+shared keyboard-operable confirmation dialog; uncertain responses require
+reviewing the refreshed record. Production workforce access is still gated.
+
+Request detail parity follow-up adds the typed checklist (dependency join,
+conditions, SLA, output), action-attempt history and the existing operator
+pre-run approval endpoint. The React UI deliberately leaves manual execute,
+completion and ChatOps links unported until their concurrency and role
+semantics are reconciled. Failed runs are terminal in the backend. Both consoles now avoid presenting
+resume or cancel controls for a failed run; React links to job review instead. Production workforce access and retirement gates remain unchanged.
+
+The proxy attaches a fixed pre-run-only constraint to checklist approvals.
+The API checks it under the same request lock as automatic run creation;
+legacy direct API callers retain their existing transition semantics. The
+browser cannot opt out of this guard.
+
+The workforce request detail now renders the employee context, manager decision,
+setup progress and task assignee/required fields semantically rather than as
+raw approval JSON. Asset status filtering uses the existing authorized API and
+resets pagination. The synthetic browser journey exercises these read paths.

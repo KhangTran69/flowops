@@ -86,7 +86,7 @@ jobs:
       - name: Validate development compose configuration
         run: docker compose -f docker-compose.base44.yml config --quiet
       - name: Build and start the PostgreSQL demo stack
-        run: docker compose up --build --detach --wait --wait-timeout 120
+        run: FLOWOPS_BUILD_REVISION="$(git rev-parse HEAD)" docker compose up --build --detach --wait --wait-timeout 120
       - name: Show service status
         run: docker compose ps
       - name: Verify active Prometheus rules and successful scrape
@@ -94,6 +94,7 @@ jobs:
       - name: Verify API health and PostgreSQL-backed intake
         run: |
           curl --fail --retry 10 --retry-all-errors --retry-delay 2 http://127.0.0.1:8000/health
+          curl --fail --silent http://127.0.0.1:8000/build-info | python -c 'import json,sys; assert json.load(sys.stdin) == {"component":"api","revision":sys.argv[1]}' "$(git rev-parse HEAD)"
           response="$(curl --fail --silent --show-error --retry 10 --retry-all-errors --retry-delay 2 \
             -H 'Content-Type: application/json' \
             -d '{"userId":7,"id":9901,"title":"VPN outage - all users cannot work","completed":false}' \
@@ -115,6 +116,8 @@ jobs:
           docker compose exec -T postgres psql -U flowops -d flowops -tAc \
             "SELECT count(*) FROM notification_outbox WHERE status = 'failed'" | grep -qx '1'
       - name: Run the guided demo journey
+        env:
+          FLOWOPS_DISPOSABLE_DEMO: '1'
         run: ./scripts/demo_smoke.sh --journey
       - name: Capture demo screenshots
         run: |
@@ -209,11 +212,11 @@ jobs:
         run: |
           pytest -q tests/test_idempotency_postgres.py tests/test_outbox_postgres.py \
             tests/test_jobs_postgres.py tests/test_outbox_worker_postgres.py tests/test_connectors_postgres.py tests/test_rate_limit_postgres.py \
-            tests/test_workforce_postgres.py tests/test_offboarding_postgres.py tests/test_ai_postgres.py tests/test_orchestrator_postgres.py tests/test_v13_postgres.py tests/test_triggers_postgres.py
+            tests/test_workforce_postgres.py tests/test_offboarding_postgres.py tests/test_ai_postgres.py tests/test_orchestrator_postgres.py tests/test_v13_postgres.py tests/test_triggers_postgres.py tests/test_alert_delivery.py
 
       - name: Benchmark disposable PostgreSQL workload
         env:
-          FLOWOPS_DATABASE_URL: postgresql+psycopg://flowops:flowops@127.0.0.1:5432/flowops
+          FLOWOPS_DATABASE_URL: postgresql+psycopg://flowops:flowops@127.0.0.1:5432/flowops_benchmark
           FLOWOPS_DISPOSABLE_BENCHMARK: '1'
           FLOWOPS_BENCHMARK_REPORT: benchmark-console.json
           FLOWOPS_AUTH_REQUIRED: 'false'
@@ -223,6 +226,9 @@ jobs:
           FLOWOPS_AI_ADAPTER: simulated
           FLOWOPS_AUTOMATION_ADAPTER: simulated
         run: |
+          # Reliability fixtures rebuild ORM tables and do not own Alembic's version table.
+          # Always benchmark a separate clean database migrated through the complete chain.
+          python -c "import psycopg; connection = psycopg.connect('postgresql://flowops:flowops@127.0.0.1:5432/flowops', autocommit=True); connection.execute('CREATE DATABASE flowops_benchmark'); connection.close()"
           alembic upgrade head
           python -m scripts.benchmark_queue
           python -m scripts.benchmark_queue_arrivals
@@ -251,7 +257,7 @@ jobs:
           cache: npm
           cache-dependency-path: command-center/package-lock.json
       - run: npm ci
-      - run: npm run build
+      - run: FLOWOPS_BUILD_REVISION="$(git rev-parse HEAD)" npm run build
       - run: node --check server/index.mjs
       - run: node --test server/*.test.mjs
       - run: node --experimental-strip-types --test tests/contracts.test.mjs
@@ -275,7 +281,7 @@ jobs:
       - run: python -m playwright install --with-deps chromium
       - name: Install isolated accessibility test dependency
         run: npm install --prefix /tmp/flowops-axe --no-package-lock --ignore-scripts axe-core@4.10.3
-      - run: npm ci && npm run build
+      - run: npm ci && FLOWOPS_BUILD_REVISION="$(git rev-parse HEAD)" npm run build
         working-directory: command-center
       - name: Exercise isolated browser and backend
         env:
@@ -337,6 +343,7 @@ jobs:
           trap 'kill "$api_pid" "$console_pid" 2>/dev/null || true; cat /tmp/flowops-screenshot-api.log /tmp/flowops-screenshot-console.log' EXIT
           curl --fail --retry 20 --retry-delay 1 --retry-all-errors http://127.0.0.1:8001/ready
           curl --fail --retry 20 --retry-delay 1 --retry-all-errors http://127.0.0.1:8788/api/session
+          curl --fail --silent http://127.0.0.1:8788/api/build-info | python -c 'import json,sys; assert json.load(sys.stdin) == {"component":"console","revision":sys.argv[1]}' "$(git rev-parse HEAD)"
           python scripts/capture_demo_screenshots.py
           python - <<'PY'
           import hashlib

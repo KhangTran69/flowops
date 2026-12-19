@@ -117,6 +117,9 @@ def test_cli_rejects_ambiguous_or_unencodable_event_without_transport(raw, monke
     b'{"status":"replayed","delivery_id":7,"delivery_status":{}}',
     b'{"status":"replayed","delivery_id":7,"delivery_status":"failed","delivery_status":"succeeded"}',
     b'{"status":"queued","delivery_id":7,"delivery_id":8}',
+    b'{"status":"queued","delivery_id":7,"metadata":NaN}',
+    b'{"status":"queued","delivery_id":7,"metadata":1e999}',
+    b'{"status":"queued","delivery_id":7,"delivery_status":"failed"}',
 ])
 def test_bridge_malformed_receipt_requires_reconciliation(raw):
     with httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(200, content=raw))) as client:

@@ -22,8 +22,8 @@
   <p class="muted small">Automatic DAG scheduler · max parallel {{ run.max_parallel }} · run #{{ run.id }}</p>
   <div class="toolbar">
     {% if run.status == 'running' %}<button class="button small ghost" type="button" data-action-url="/workflow-runs/{{ run.id }}/pause" data-method="POST" data-reload="true">Pause</button>{% endif %}
-    {% if run.status in ('paused','failed') %}<button class="button small" type="button" data-action-url="/workflow-runs/{{ run.id }}/resume" data-method="POST" data-reload="true">Resume</button>{% endif %}
-    {% if run.status not in ('completed','cancelled') %}<button class="button small ghost" type="button" data-action-url="/workflow-runs/{{ run.id }}/cancel" data-method="POST" data-reload="true" data-confirm="Cancel this run and its queued jobs?">Cancel</button>{% endif %}
+    {% if run.status == 'paused' %}<button class="button small" type="button" data-action-url="/workflow-runs/{{ run.id }}/resume" data-method="POST" data-reload="true">Resume</button>{% endif %}
+    {% if run.status in ('pending','running','paused') %}<button class="button small ghost" type="button" data-action-url="/workflow-runs/{{ run.id }}/cancel" data-method="POST" data-reload="true" data-confirm="Cancel this run and its queued jobs?">Cancel</button>{% endif %}
     <a class="button small ghost" href="/ui/workflow-runs">All runs</a>
   </div>
   {% if run.steps %}

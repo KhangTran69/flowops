@@ -39,6 +39,14 @@ RUN chmod +x /usr/local/bin/flowops-entrypoint \
     && mkdir -p /app/data \
     && chown -R flowops:flowops /app
 
+# Build provenance is packaged in a root-owned file, not a runtime env override.
+ARG FLOWOPS_BUILD_REVISION=""
+RUN if [ -n "$FLOWOPS_BUILD_REVISION" ]; then \
+      printf '%s' "$FLOWOPS_BUILD_REVISION" | grep -Eq '^[0-9a-f]{40}$' || exit 1; \
+      printf '%s\n' "$FLOWOPS_BUILD_REVISION" > /opt/flowops-build-revision; \
+      chmod 0444 /opt/flowops-build-revision; \
+    fi
+
 USER flowops
 
 EXPOSE 8000

@@ -43,6 +43,7 @@ Reliability invariants carried over from earlier milestones:
 import hashlib
 import ipaddress
 import json
+import math
 import os
 import re
 import socket
@@ -72,6 +73,28 @@ MAX_POLL_RESPONSE_BYTES = 2 * 1024 * 1024
 MAX_POLL_RECORDS = 50
 
 
+def _strict_poll_json(raw: str | bytes | bytearray) -> Any:
+    """Reject duplicate members and non-finite values in provider/checkpoint JSON."""
+    def unique_object(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError("Duplicate JSON member in connector data.")
+            result[key] = value
+        return result
+
+    def reject_constant(_value):
+        raise ValueError("Non-finite JSON constant in connector data.")
+
+    def finite_float(value):
+        parsed = float(value)
+        if not math.isfinite(parsed):
+            raise ValueError("Non-finite JSON number in connector data.")
+        return parsed
+
+    return json.loads(raw, object_pairs_hook=unique_object, parse_constant=reject_constant, parse_float=finite_float)
+
+
 def _read_poll_page(response: requests.Response, field: str) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Accept only bounded successful JSON provider pages, not redirects."""
     with response:
@@ -83,7 +106,7 @@ def _read_poll_page(response: requests.Response, field: str) -> tuple[list[dict[
             if len(data) + len(chunk) > MAX_POLL_RESPONSE_BYTES:
                 raise ValueError("Connector response exceeds the configured size limit.")
             data.extend(chunk)
-        page = json.loads(data)
+        page = _strict_poll_json(data)
         if not isinstance(page, dict) or not isinstance(page.get(field), list):
             raise ValueError("Connector response has an invalid page shape.")
         records = page[field]
@@ -1052,8 +1075,12 @@ def _fire_notify(
                 correlation_id=correlation,
             )
             return FiredAction(rule.id, rule.name, rule.action_type, str(error), ok=False)
+    fingerprint = event.fingerprint()
+    delivery_key = hashlib.sha256(f"trigger-notify:{rule.id}:{fingerprint}".encode()).hexdigest()
     payload = {
         "event": "trigger.fired",
+        "event_fingerprint": fingerprint,
+        "delivery_key": delivery_key,
         "rule_id": rule.id,
         "rule_name": rule.name,
         "source": event.source,
@@ -1228,14 +1255,14 @@ def _as_utc(value: datetime) -> datetime:
 def _safe_int(value: Any, default: int = 0) -> int:
     try:
         return int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
 
 
 def _poll_state(record: "db.ConnectorRecord") -> dict[str, Any]:
     try:
         state = json.loads(record.cursor_json or "{}")
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, RecursionError):
         state = {}
     if not isinstance(state, dict):
         state = {}
@@ -1246,6 +1273,33 @@ def _poll_state(record: "db.ConnectorRecord") -> dict[str, Any]:
         "cursor": state.get("cursor") if isinstance(state.get("cursor"), str) else None,
         "config_digest": state.get("config_digest"),
     }
+
+
+class InvalidIncrementalCheckpoint(ValueError):
+    """Persisted checkpoint requires explicit operator review."""
+
+
+def validate_incremental_checkpoint(record: "db.ConnectorRecord") -> None:
+    """Validate before normalizing any persisted cursor or changing its bounds."""
+    try:
+        raw = _strict_poll_json(record.cursor_json or "{}")
+        if not isinstance(raw, dict):
+            raise ValueError("Checkpoint must be an object.")
+        cursor = raw.get("cursor")
+        if cursor is not None and (not isinstance(cursor, str) or not cursor or len(cursor) > 8192):
+            raise ValueError("Invalid continuation.")
+        watermark = _watermark_time(raw.get("watermark"))
+        end = _watermark_time(raw.get("window_end"))
+        if cursor is not None and end is None:
+            raise ValueError("Continuation missing its window.")
+        if end is not None and watermark is not None and end <= watermark:
+            raise ValueError("Invalid window bounds.")
+        if any(value is not None for value in (watermark, end, cursor)):
+            expected = hashlib.sha256((record.config_json or "{}").encode()).hexdigest()
+            if raw.get("config_digest") != expected:
+                raise ValueError("Checkpoint configuration mismatch.")
+    except (TypeError, ValueError, OverflowError, RecursionError) as error:
+        raise InvalidIncrementalCheckpoint("Invalid incremental checkpoint; review before restarting.") from error
 
 
 def _connector_base_interval(record: "db.ConnectorRecord") -> int:
@@ -1340,6 +1394,8 @@ def poll_all_connectors(
                         if tenant is None or not tenant.active:
                             raise ValueError("Connector tenant is missing or inactive.")
                     config = json.loads(record.config_json or "{}")
+                    if config.get("incremental_polling") is True:
+                        validate_incremental_checkpoint(record)
                     connector = build_connector(record.connector_type, config, tenant_key=record.tenant_key)
                     state = _poll_state(record)
                     config_digest = hashlib.sha256((record.config_json or "{}").encode()).hexdigest()
@@ -1398,10 +1454,13 @@ def poll_all_connectors(
             except Exception as error:
                 # Roll back only the savepoint; keep the claim until the
                 # failure/backoff state has been persisted.
-                state = retry_state if retry_state is not None else _poll_state(record)
-                state["failures"] = min(32, state["failures"] + 1)
                 record.last_polled_at = _as_utc(lease_clock.sample(session, now))
-                record.cursor_json = json.dumps(state)
+                if not isinstance(error, InvalidIncrementalCheckpoint):
+                    state = retry_state if retry_state is not None else _poll_state(record)
+                    state["failures"] = min(32, state["failures"] + 1)
+                    record.cursor_json = json.dumps(state)
+                # A damaged incremental checkpoint must remain intact for
+                # review; normalizing it would silently discard its bounds.
                 db.log_execution(
                     session, run_id=_new_run_id(), action="connector.poll_failed",
                     status="failure",

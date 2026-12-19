@@ -92,17 +92,24 @@ def _connector_status(record: db.ConnectorRecord) -> ConnectorStatusOut:
 
     valid = True
     try:
-        config = json.loads(record.config_json or "{}")
-        raw_state = json.loads(record.cursor_json or "{}")
-        if not isinstance(config, dict) or not isinstance(raw_state, dict):
-            raise ValueError("Invalid connector metadata.")
-        if raw_state.get("cursor") is not None and not isinstance(raw_state["cursor"], str):
-            raise ValueError("Invalid continuation.")
+        config = connector_lib._strict_poll_json(record.config_json or "{}")
+        if not isinstance(config, dict):
+            raise ValueError("Invalid connector configuration.")
     except (TypeError, ValueError, RecursionError):
         config = {}
         valid = False
-    state = connector_lib._poll_state(record)
     incremental = config.get("incremental_polling") is True
+    try:
+        raw_state = connector_lib._strict_poll_json(record.cursor_json or "{}")
+        if not isinstance(raw_state, dict):
+            raise ValueError("Invalid connector metadata.")
+        if raw_state.get("cursor") is not None and not isinstance(raw_state["cursor"], str):
+            raise ValueError("Invalid continuation.")
+        if incremental:
+            connector_lib.validate_incremental_checkpoint(record)
+    except (TypeError, ValueError, RecursionError):
+        valid = False
+    state = connector_lib._poll_state(record)
     watermark = end = None
     try:
         watermark = connector_lib._watermark_time(state.get("watermark"))
@@ -343,6 +350,11 @@ def update_connector(
         record.cursor_json = None
         record.last_polled_at = None
     elif resumed and record.kind == "polling":
+        if payload.config.get("incremental_polling") is True:
+            try:
+                connector_lib.validate_incremental_checkpoint(record)
+            except connector_lib.InvalidIncrementalCheckpoint as error:
+                raise HTTPException(409, "Invalid checkpoint; review the full scan restart.") from error
         state = connector_lib._poll_state(record)
         state["failures"] = 0
         record.cursor_json = json.dumps(state)
@@ -388,6 +400,10 @@ def restart_connector_window(
     config = json.loads(record.config_json or "{}")
     if record.kind != "polling" or record.enabled or config.get("incremental_polling") is not True:
         raise HTTPException(409, "Disable an incremental polling connector before restarting its window.")
+    try:
+        connector_lib.validate_incremental_checkpoint(record)
+    except connector_lib.InvalidIncrementalCheckpoint as error:
+        raise HTTPException(409, "Invalid checkpoint; review the full scan restart.") from error
     state = connector_lib._poll_state(record)
     if state.get("window_end") is None:
         raise HTTPException(409, "No incomplete incremental window to restart.")

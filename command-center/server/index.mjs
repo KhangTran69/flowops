@@ -1,6 +1,7 @@
 import express from 'express'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { readRevision } from './build-revision.mjs'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const DIST = path.resolve(__dirname, '..', 'dist')
@@ -22,7 +23,7 @@ const rr = (s) => new RegExp(`^${s}$`)
 const GET_PATHS = [
   rr('/health'), rr('/ready'), rr('/command-center/summary'), rr('/command-center/deliveries'), rr('/tickets'), rr(`/tickets/${SEG}`),
   rr('/onboarding-requests'), rr(`/onboarding-requests/${SEG}`),
-  rr(`/onboarding-requests/${SEG}/run`), rr('/workflow-runs'),
+  rr(`/onboarding-requests/${SEG}/run`), rr('/onboarding-requests/[0-9]+/action-executions'), rr('/workflow-runs'),
   rr(`/workflow-runs/${SEG}`),
   rr('/workflow-jobs'), rr(`/workflow-jobs/${SEG}`), rr(`/workflow-jobs/${SEG}/history`),
   rr('/notifications/pending'), rr('/notifications/failed'),
@@ -36,6 +37,8 @@ const OPERATOR_POST = [
   rr('/tickets'), rr('/tickets/manual'), rr(`/tickets/${SEG}/ai-triage`),
   rr(`/tickets/${SEG}/ai-recommendations/apply`),
   rr('/onboarding-requests'), rr(`/onboarding-requests/${SEG}/run`),
+  rr('/onboarding-requests/[0-9]+/definition'),
+  rr('/onboarding-requests/[0-9]+/items/[0-9]+/approve'),
   rr(`/workflow-runs/${SEG}/(pause|resume|cancel)`),
   rr(`/workflow-jobs/${SEG}/retry`),
   rr('/notifications/retry'),
@@ -121,6 +124,12 @@ function friendly(status, detail, retryAfter) {
   return d ? `${base} ${d}` : base
 }
 
+app.get('/api/build-info', (_req, res) => {
+  res.set('Cache-Control', 'no-store')
+  const revision = readRevision(DIST)
+  return res.status(revision ? 200 : 503).json({ component: 'console', revision })
+})
+
 app.get('/api/session', async (req, res) => {
   res.set('Cache-Control', 'no-store')
   if (!configured()) return res.status(503).json({ role: 'viewer', configured: false, email: '' })
@@ -150,6 +159,10 @@ app.post('/api/flowops', async (req, res) => {
   const url = new URL(API_URL + p)
   if (query && typeof query === 'object') for (const [k, v] of Object.entries(query)) if (v !== undefined && v !== null && v !== '') url.searchParams.set(k, String(v))
   const opts = { method, headers: { ...actor.headers, Accept: 'application/json' }, redirect: 'error', signal: AbortSignal.timeout(20000) }
+  // A stale browser must not reach the legacy run-time approval path.
+  if (method === 'POST' && /^\/onboarding-requests\/\d+\/items\/\d+\/approve$/.test(p)) {
+    opts.headers['X-FlowOps-Pre-Run-Only'] = '1'
+  }
   const idempotencyKey = req.get('Idempotency-Key')
   if (method !== 'GET' && idempotencyKey) {
     if (!/^[A-Za-z0-9_.:-]{1,128}$/.test(idempotencyKey)) return res.status(400).json({ ok: false, status: 400, error: 'Invalid idempotency key.' })

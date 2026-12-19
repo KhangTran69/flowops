@@ -42,6 +42,8 @@ def test_alembic_upgrade_creates_all_tables_and_is_repeatable(tmp_path):
         "tenants",
         "alembic_version",
         "rate_limit_buckets",
+        "alert_deliveries",
+        "alert_receipts",
     } <= tables
 
 
@@ -109,5 +111,40 @@ def test_workforce_tenant_migration_reports_unique_index_conflicts(tmp_path):
             version = connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
         assert "tenant_key" not in columns
         assert version == "0011_workforce"
+    finally:
+        engine.dispose()
+
+
+def test_alembic_uses_supplied_connection_instead_of_config_url(tmp_path):
+    actual = tmp_path / "actual.db"
+    unused = tmp_path / "unused.db"
+    config = Config("alembic.ini")
+    config.set_main_option("sqlalchemy.url", f"sqlite:///{unused}")
+    engine = create_engine(f"sqlite:///{actual}")
+    try:
+        with engine.connect() as connection:
+            config.attributes["connection"] = connection
+            command.upgrade(config, "head")
+            assert "alembic_version" in inspect(connection).get_table_names()
+            assert "workflow_jobs" in inspect(connection).get_table_names()
+        assert actual.exists() and not unused.exists()
+    finally:
+        engine.dispose()
+
+def test_alert_migration_refuses_downgrade_with_receipt_custody(tmp_path):
+    url = f"sqlite:///{tmp_path}/alert-custody.db"
+    config = Config("alembic.ini")
+    config.set_main_option("sqlalchemy.url", url)
+    command.upgrade(config, "head")
+    engine = create_engine(url)
+    try:
+        with engine.begin() as connection:
+            connection.execute(text("INSERT INTO alert_receipts (event_id, payload_json, received_at) VALUES (:id, :payload, :stamp)"),
+                               {"id": "a" * 64, "payload": "{}", "stamp": datetime.now(timezone.utc).isoformat()})
+        with pytest.raises(RuntimeError, match="preserve the ledger"):
+            command.downgrade(config, "0018_shared_rate_limit")
+        with engine.connect() as connection:
+            assert connection.execute(text("SELECT count(*) FROM alert_receipts")).scalar_one() == 1
+            assert connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == "0019_durable_alerts"
     finally:
         engine.dispose()

@@ -1026,6 +1026,18 @@
       "title": "Dry Run",
       "type": "boolean"
      },
+     "expected_from_version": {
+      "anyOf": [
+       {
+        "minimum": 1.0,
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Expected From Version"
+     },
      "version": {
       "minimum": 1.0,
       "title": "Version",

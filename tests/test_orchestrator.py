@@ -197,3 +197,19 @@ def test_workflow_runs_ui_and_metrics(client):
     assert "flowops_dag_runs" in metrics
     assert "flowops_dag_steps" in metrics
     assert "flowops_dag_scheduler_ticks_total" in metrics
+
+
+def test_terminal_run_controls_do_not_reopen_failed_workflow(client):
+    request_id, _ = _create(client)
+    run = _start(client, request_id)
+    with db.SessionLocal() as session:
+        row = session.get(db.WorkflowRunRecord, run["id"])
+        row.status = "failed"
+        row.completed_at = db.utcnow()
+        session.commit()
+    for action in ("resume", "pause", "cancel"):
+        assert client.post(f"/workflow-runs/{run['id']}/{action}").status_code == 409
+    assert client.get(f"/workflow-runs/{run['id']}").json()["status"] == "failed"
+    html = client.get(f"/ui/onboarding-requests/{request_id}").text
+    for action in ("resume", "pause", "cancel"):
+        assert f'/workflow-runs/{run["id"]}/{action}"' not in html

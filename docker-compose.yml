@@ -54,7 +54,10 @@ x-flowops-env: &flowops-env
 
 services:
   app:
-    build: .
+    build:
+      context: .
+      args:
+        FLOWOPS_BUILD_REVISION: ${FLOWOPS_BUILD_REVISION:-}
     restart: unless-stopped
     stop_grace_period: 15s
     env_file:
@@ -87,7 +90,10 @@ services:
   # deploy/README.md for the demo path and the Fly deployment.
   prod-app:
     profiles: ["prod"]
-    build: .
+    build:
+      context: .
+      args:
+        FLOWOPS_BUILD_REVISION: ${FLOWOPS_BUILD_REVISION:-}
     restart: unless-stopped
     stop_grace_period: 15s
     ports:

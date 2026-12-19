@@ -176,3 +176,28 @@ mocked HTTP and concurrent pollers. It checks exclusive polling ownership,
 failed-page retention, frozen bounds, overlapping late revisions and one
 durable notification per observed revision. This is offline CI coverage;
 it does not execute provider HTTP or deliver the queued notifications.
+
+Incremental checkpoint integrity: malformed persisted JSON, invalid continuation
+types, inconsistent window bounds or a configuration digest mismatch are rejected
+before polling. The stored checkpoint remains unchanged and the failure is logged
+without revealing its contents. Status reports the invalid checkpoint; resuming
+an unchanged disabled connector or restarting its window is rejected until an
+administrator reviews the damage. Disable the source, preserve its recovery
+evidence, review possible replay effects and use the existing explicit full-scan
+restart only when authorized. Previously ingested revision fingerprints remain.
+Provider pages with duplicate JSON members or non-finite constants also fail
+before ingestion; a valid frozen checkpoint is retained for retry.
+
+Provider and incremental checkpoint JSON also rejects numeric exponent
+overflow (for example, a syntactically valid number that decodes to infinity),
+including inside nested payloads. The original damaged checkpoint is retained
+for explicit recovery; no provider page is ingested from that input.
+
+New trigger notification envelopes contain `event_fingerprint` and a stable
+`delivery_key` (SHA-256 of the rule ID and normalized event fingerprint). The
+receiver should deduplicate on delivery_key. Both manual and worker leases
+append redacted execution-log evidence keyed by the same correlation ID
+before delivery and on fenced finalization. A claimed row with no matching
+outcome is ambiguous, not proof of a failed external side effect. Existing
+legacy envelopes are not rewritten. This is at-least-once delivery; receiver
+acceptance of the key remains a separate integration requirement.

@@ -141,3 +141,124 @@ tests:
               severity: warning
             exp_annotations:
               summary: "FlowOps metrics scrape is unavailable"
+  - interval: 1m
+    input_series:
+      - series: 'up{job="flowops-app",instance="a"}'
+        values: '1 0 0 0 1 1 0 0 0 1'
+      - series: 'up{job="flowops-app",instance="b"}'
+        values: '1 1 1 1 1 1 0 0 0 1'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: FlowOpsMetricsReplicaUnavailable
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: FlowOpsMetricsReplicaUnavailable
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "A FlowOps metrics replica is unavailable"
+      - eval_time: 3m
+        alertname: FlowOpsMetricsUnavailable
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: FlowOpsMetricsReplicaUnavailable
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: FlowOpsMetricsReplicaUnavailable
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: FlowOpsMetricsUnavailable
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "FlowOps metrics scrape is unavailable"
+      - eval_time: 9m
+        alertname: FlowOpsMetricsUnavailable
+        exp_alerts: []
+  - interval: 1m
+    input_series:
+      - series: 'flowops_workflow_jobs{status="failed",instance="a"}'
+        values: '0 1+0x11 0+0x2'
+      - series: 'flowops_workflow_jobs{status="failed",instance="b"}'
+        values: '0 1+0x11 0+0x2'
+      - series: 'flowops_workflow_jobs{status="succeeded",instance="a"}'
+        values: '100+0x15'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: FlowOpsFailedWorkflowJob
+        exp_alerts: []
+      - eval_time: 11m
+        alertname: FlowOpsFailedWorkflowJob
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "Failed workflow jobs require reconciliation"
+      - eval_time: 13m
+        alertname: FlowOpsFailedWorkflowJob
+        exp_alerts: []
+  - interval: 1m
+    input_series:
+      - series: 'flowops_trigger_receipts{status="failed",instance="a"}'
+        values: '0 1+0x11 0+0x2'
+      - series: 'flowops_trigger_receipts{status="failed",instance="b"}'
+        values: '0 1+0x11 0+0x2'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: FlowOpsFailedTriggerReceipt
+        exp_alerts: []
+      - eval_time: 11m
+        alertname: FlowOpsFailedTriggerReceipt
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "Failed trigger receipts require reconciliation"
+      - eval_time: 13m
+        alertname: FlowOpsFailedTriggerReceipt
+        exp_alerts: []
+  - interval: 1m
+    input_series:
+      - series: 'flowops_workforce_automation_attention{kind="callback_overdue",instance="a"}'
+        values: '0 1+0x6 0+0x3'
+      - series: 'flowops_workforce_automation_attention{kind="callback_overdue",instance="b"}'
+        values: '0 1+0x6 0+0x3'
+      - series: 'flowops_workforce_automation_attention{kind="failed",instance="a"}'
+        values: '0+0x10'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: FlowOpsWorkforceAutomationAttention
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: FlowOpsWorkforceAutomationAttention
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              kind: callback_overdue
+            exp_annotations:
+              summary: "Active workforce automation requires reconciliation"
+      - eval_time: 9m
+        alertname: FlowOpsWorkforceAutomationAttention
+        exp_alerts: []
+  - interval: 1m
+    input_series:
+      - series: 'flowops_alert_deliveries{status="escalated",instance="a"}'
+        values: '0 1 1 1 0'
+      - series: 'flowops_alert_deliveries{status="escalated",instance="b"}'
+        values: '0 1 1 1 0'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: FlowOpsAlertRelayAttention
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: FlowOpsAlertRelayAttention
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "Durable alert handoff requires independent operator reconciliation"
+      - eval_time: 4m
+        alertname: FlowOpsAlertRelayAttention
+        exp_alerts: []
